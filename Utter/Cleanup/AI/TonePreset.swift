@@ -22,7 +22,7 @@ enum TonePreset: String, CaseIterable, Codable, Identifiable, Sendable {
     var instructions: String {
         switch self {
         case .casual:
-            "Use a casual, conversational tone. Preserve contractions and natural phrasing. Do not add slang, emoji, greetings, or sign-offs."
+            "Use a casual, conversational tone after removing fillers and resolving self-corrections. Preserve contractions. Do not add slang, emoji, greetings, or sign-offs."
         case .formal:
             "Use a formal, professional tone with correct grammar and punctuation. Keep the original wording wherever possible. Do not add greetings, sign-offs, or elaborate language."
         case .code:
