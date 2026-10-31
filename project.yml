@@ -1,0 +1,43 @@
+name: Utter
+options:
+  deploymentTarget:
+    macOS: '26.0'
+configFiles:
+  Debug: Config.xcconfig
+  Release: Config.xcconfig
+settings:
+  base:
+    SWIFT_VERSION: '5.0'
+    MACOSX_DEPLOYMENT_TARGET: '26.0'
+    ARCHS: arm64
+    CODE_SIGN_STYLE: Automatic
+    ENABLE_HARDENED_RUNTIME: YES
+    ENABLE_APP_SANDBOX: NO
+    GENERATE_INFOPLIST_FILE: NO
+targets:
+  Utter:
+    type: application
+    platform: macOS
+    sources: [Utter]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.rajashekar.utter
+        INFOPLIST_FILE: Utter/App/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Utter/App/Utter.entitlements
+  UtterTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources: [UtterTests]
+    dependencies:
+      - target: Utter
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.rajashekar.utter.tests
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  Utter:
+    build:
+      targets:
+        Utter: all
+    test:
+      targets: [UtterTests]

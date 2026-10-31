@@ -1,0 +1,7 @@
+*.xcodeproj/
+DerivedData/
+.build/
+.DS_Store
+*.xcuserstate
+
+signing.xcconfig

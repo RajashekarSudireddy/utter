@@ -1,0 +1,102 @@
+# Utter
+
+A personal, native menu-bar dictation app for Apple Silicon, macOS 26 or later. Hold a modifier, speak, and release to transcribe through OpenRouter and paste into the app you started in. Text appears after recording stops.
+
+## Build and run
+
+Requires Xcode 27.1 (tested on macOS 27), Homebrew, and XcodeGen:
+
+```sh
+brew install xcodegen
+xcodegen && open Utter.xcodeproj
+```
+
+Select the Utter scheme and run. The generated `.xcodeproj` is ignored; `project.yml` is the source of truth. To verify from Terminal:
+
+```sh
+xcodegen
+xcodebuild -scheme Utter build
+xcodebuild -scheme Utter -destination 'platform=macOS,arch=arm64' test
+```
+
+The app is unsandboxed, has Hardened Runtime enabled, requests audio input entitlement, and has no Dock icon (`LSUIElement`). No third-party runtime dependencies.
+
+### Signing and stable permissions
+
+Automatic signing is configured. Check your machine for a development identity:
+
+```sh
+security find-identity -v -p codesigning
+```
+
+Add your Apple account in Xcode → Settings → Accounts. Create a **local**, ignored `signing.xcconfig` at the repository root:
+
+```xcconfig
+DEVELOPMENT_TEAM = YOUR_TEAM_ID
+CODE_SIGN_IDENTITY = Apple Development
+```
+
+`Config.xcconfig` optionally includes this file in both configurations, so the team survives project regeneration and applies to Xcode UI and command-line builds. Automatic signing stays enabled. You can also select your team in the generated project's Signing & Capabilities for a one-off build. Do not commit the generated project or local signing file.
+
+No valid signing identity was present on the implementation machine. Xcode can build/test with an ad-hoc signature; it reports that Hardened Runtime is disabled for that signature. **For normal use, select an Apple Development team and keep the app in a stable path.** Ad-hoc rebuilds can reset macOS Accessibility permission. If permissions stop working after a rebuild, remove the old Utter entry from System Settings, add the current app, then quit and reopen it. Full Hardened Runtime verification requires a real signing identity.
+
+## First launch
+
+Utter opens a permission checklist and checks status every second. Use **Request Access** and the matching **Open System Settings** button for:
+
+- **Microphone** to capture dictation.
+- **Accessibility** to paste with Cmd+V.
+- **Input Monitoring** for the listen-only global event tap.
+
+System Settings → Privacy & Security contains all three. macOS may require a restart of Utter after a grant. The listener retries automatically while the app runs; the checklist reports when it is unavailable. The menu’s **Permissions…** opens this window again.
+
+Open **Utter → Settings…**, enter an OpenRouter API key, and click **Save Key**. It is stored in the login Keychain, never in UserDefaults or source files. Remove Key deletes it. The STT model defaults to `openai/gpt-4o-mini-transcribe`; the picker fetches choices from `GET /api/v1/models?output_modalities=transcription`. If discovery fails, your saved model remains selected. Launch at login uses `SMAppService`; use a stable copy of the app in Applications for normal use and approve it in Login Items if macOS asks.
+
+## Dictation
+
+1. Focus a text field in another app.
+2. Hold **Right Option** for at least 150 ms, then speak.
+3. Release to stop. A floating pill shows recording level, then transcription progress. It never becomes a key window.
+4. Utter reactivates the app captured when recording started and sends Cmd+V. The original clipboard items and types are restored about 350 ms later, unless something else copied new content in the meantime.
+
+A single short tap does nothing. Two short taps within 350 ms lock recording on; another tap stops it. **Esc cancels**, including a pending transcription. Recordings automatically stop and transcribe at 10 minutes. Settings also offers Right Command, Fn, and Control+Option. Modifier events are observed, not swallowed, so system/app shortcuts still apply. For Fn, set System Settings → Keyboard → “Press 🌐 key to” → “Do Nothing”. The first 150 ms of a hold are intentionally not recorded.
+
+The target app/window should remain open with the desired insertion point. M1 remembers the application process, not a specific document or text selection. Very slow apps may read the clipboard later than the restore delay; if pasting fails, use **Copy: [last transcript]** in the menu. Secure fields and apps that reject synthetic paste may not accept insertion. Error messages stay visible until dismissed or the next recording starts.
+
+## Audio and privacy
+
+`AVAudioEngine` captures microphone input, converts it to **mono 16 kHz**, and writes **32 kbps AAC in an m4a container** in the system temporary directory. On stop, the complete file is sent as base64 JSON to `https://openrouter.ai/api/v1/audio/transcriptions`; no live streaming occurs. The temporary recording is deleted after success, error, or cancellation (a cancelled request deletes it when its asynchronous task unwinds). Force-quitting or a crash can leave `utter-*.m4a` files in the system temp directory. No transcript history is persisted in M1; the last successful preparation is held in memory for manual copy.
+
+OpenRouter and its routed provider process your audio under their policies. Long recordings may time out upstream even below the 10-minute guard; retry with a shorter recording. See the [OpenRouter STT schema](https://openrouter.ai/docs/guides/overview/multimodal/stt). Requests use `input_audio.data` (raw base64), `input_audio.format`, `model`, and `response_format: json`. The optional hints seam uses documented `provider.options` prompts for OpenAI/Groq model families; unsupported families omit hints rather than sending an ignored top-level `prompt`. There is no M1 dictionary UI.
+
+## Code map and M2 seams
+
+- `Hotkey/`: pure `HotkeyGesture` timing reducer, with `HotkeyMonitor` adapting CGEventTap events and a monotonic timer.
+- `Audio/`: `AudioRecording` and `AudioRecorder`; capture writes on a serial queue with a stop barrier before upload.
+- `Transcription/`: `TranscriptionEngine`, request builder/decoder, OpenRouter transport and model discovery. API keys live in `Settings/KeychainStore`.
+- `Cleanup/`: `CleanupEngine.clean(_:context:)` with app bundle ID, name, process ID, and hints. M1 uses `PassthroughCleanupEngine`.
+- `Insertion/`: multi-item/type `PasteboardSnapshot` and `TextInserter`.
+- `Pipeline/`: injected dependencies, explicit idle → recording → transcribing → cleaning → inserting → idle/error states. Cancellation invalidates stale responses. `start(hints:)` supplies optional vocabulary to both engines. `onCompleted(DictationCompleted)` exposes raw/cleaned text, app context, and timestamp after successful insertion for M2 history.
+- `Settings/AppSettings`: the single settings store for model and hotkey. Keychain and the system login service own secrets and login registration respectively.
+- `App/`, `UI/`: composition, menu, permission onboarding, non-activating overlay.
+
+LLM cleanup, per-app tone, personal dictionary, SwiftData, and history are intentionally deferred to M2.
+
+## Verification
+
+Swift Testing also verifies synthetic 48 kHz stereo audio converts to a compact, readable mono 16 kHz AAC file. It covers the pipeline state sequence, duplicate input, captured app/hints, cancellation and late responses, error recovery, recording timeout, failed insertion, hotkey timing/locking, OpenRouter JSON and errors, and pasteboard item/type preservation and concurrent-copy protection. Tests use mocks and private pasteboards; they do not record audio or paste into your apps.
+
+Manual checklist (requires a person, real microphone, API key, and permissions):
+
+- [ ] Development-signed app retains Accessibility permission across rebuilds; no Dock icon.
+- [ ] First launch shows the checklist; all grants update live; denied/revoked permissions recover after restart.
+- [ ] Save/replace/remove the API key; refresh models; change models; toggle launch at login.
+- [ ] In TextEdit, hold Right Option and release: meter responds, pill keeps focus in TextEdit, transcript pastes.
+- [ ] A short tap does nothing; double-tap locks; another tap stops; all four presets work.
+- [ ] Esc cancels recording and in-flight transcription; no delayed text appears.
+- [ ] Switch apps while recording; insertion returns to the original app. Close that app; transcript remains copyable.
+- [ ] Copy rich text/files before dictation; clipboard items/types return after paste. Copy something new during the delay; that new copy remains.
+- [ ] Missing/invalid key, insufficient credits, offline/timeout, unavailable microphone, and no speech show clear errors.
+- [ ] Full-screen/multiple displays preserve focus; 10-minute guard stops; temporary audio is removed.
+
+Real microphone conversion, live event-tap behavior, TCC prompts, third-party app paste timing, paid OpenRouter transcription, login launch, and development-signed permission persistence need this manual pass.

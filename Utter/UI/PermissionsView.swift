@@ -1,0 +1,47 @@
+import SwiftUI
+
+struct PermissionsView: View {
+    let permissions: PermissionManager
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            Label("Welcome to Utter", systemImage: "waveform").font(.title2.weight(.semibold))
+            Text("Allow these permissions to dictate into the app you’re using. Utter sends recordings to OpenRouter only after you stop.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            permission("Microphone", detail: "Capture your voice while recording.", granted: permissions.microphone,
+                       request: permissions.requestMicrophone, pane: "Privacy_Microphone")
+            Divider()
+            permission("Accessibility", detail: "Paste the transcript into your original app.", granted: permissions.accessibility,
+                       request: permissions.requestAccessibility, pane: "Privacy_Accessibility")
+            Divider()
+            permission("Input Monitoring", detail: "Observe the global dictation hotkey.", granted: permissions.inputMonitoring,
+                       request: permissions.requestInputMonitoring, pane: "Privacy_ListenEvent")
+            if permissions.ready {
+                Label("Ready. Add an OpenRouter key in Settings, then hold Right Option to dictate.", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.green).fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("After changing permissions, macOS may require you to quit and reopen Utter. Status updates automatically.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if permissions.inputMonitoring && !permissions.tapAvailable {
+                Text("The hotkey listener is unavailable. Quit and reopen Utter after granting permissions.").foregroundStyle(.orange)
+            }
+        }
+        .padding(28).frame(width: 520)
+    }
+    private func permission(_ name: String, detail: String, granted: Bool,
+                            request: @escaping () -> Void, pane: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label(name, systemImage: granted ? "checkmark.circle.fill" : "circle")
+                    .font(.headline).foregroundStyle(granted ? Color.green : Color.primary)
+                Spacer()
+                Text(granted ? "Allowed" : "Required").foregroundStyle(.secondary)
+            }
+            Text(detail).font(.callout).foregroundStyle(.secondary)
+            HStack {
+                if !granted { Button("Request Access", action: request) }
+                Button("Open System Settings") { permissions.openPane(pane) }
+            }
+        }
+    }
+}

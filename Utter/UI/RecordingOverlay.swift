@@ -1,0 +1,67 @@
+import AppKit
+import SwiftUI
+import Observation
+
+@MainActor @Observable final class OverlayModel {
+    var state: DictationPipeline.State = .idle
+    var level: Float = 0
+    var locked = false
+    var dismiss: (() -> Void)?
+}
+
+private final class OverlayPanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
+@MainActor final class RecordingOverlay {
+    let model = OverlayModel()
+    private let panel: NSPanel
+    init() {
+        panel = OverlayPanel(contentRect: .init(x: 0, y: 0, width: 420, height: 92),
+                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.isFloatingPanel = true
+        panel.level = .floating
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        panel.isOpaque = false; panel.backgroundColor = .clear
+        panel.hasShadow = false; panel.hidesOnDeactivate = false
+        panel.contentView = NSHostingView(rootView: OverlayView(model: model))
+    }
+    func show(_ state: DictationPipeline.State) {
+        model.state = state
+        if state == .idle { panel.orderOut(nil); return }
+        let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main
+        if let frame = screen?.visibleFrame {
+            panel.setFrameOrigin(.init(x: frame.midX - panel.frame.width / 2, y: frame.minY + 28))
+        }
+        panel.orderFrontRegardless()
+    }
+}
+
+private struct OverlayView: View {
+    let model: OverlayModel
+    var body: some View {
+        HStack(spacing: 12) {
+            if model.state == .recording {
+                Image(systemName: "mic.fill").foregroundStyle(.red)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(model.locked ? "Recording locked · Tap to stop" : "Recording · Esc to cancel").font(.callout.weight(.medium))
+                    ProgressView(value: Double(model.level)).tint(.red).frame(width: 150)
+                        .accessibilityLabel("Microphone level")
+                }
+            } else if case .error = model.state {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                Text(model.state.label).font(.callout).fixedSize(horizontal: false, vertical: true)
+                Button { model.dismiss?() } label: { Image(systemName: "xmark") }
+                    .buttonStyle(.plain).accessibilityLabel("Dismiss error")
+            } else {
+                ProgressView().controlSize(.small)
+                Text(model.state.label).font(.callout)
+            }
+        }
+        .padding(.horizontal, 20).padding(.vertical, 14)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24))
+        .padding(8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
