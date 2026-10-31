@@ -26,4 +26,3 @@ import FoundationModels
         return response.content
     }
 }
-
