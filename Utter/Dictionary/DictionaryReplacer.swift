@@ -15,14 +15,24 @@ struct DictionaryReplacer {
                 return $0.offset < $1.offset
             }.map(\.element)
         guard !rules.isEmpty else { return text }
-        let alternatives = rules.map { "(" + NSRegularExpression.escapedPattern(for: $0.term) + ")" }.joined(separator: "|")
-        let pattern = "(?<![\\p{L}\\p{M}\\p{N}_])(?:" + alternatives + ")(?![\\p{L}\\p{M}\\p{N}_])"
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else { return text }
-        let result = NSMutableString(string: text)
-        for match in regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {
-            if let index = rules.indices.first(where: { match.range(at: $0 + 1).location != NSNotFound }) {
-                result.replaceCharacters(in: match.range, with: rules[index].replacement)
+        var candidates: [(range: NSRange, replacement: String)] = []
+        for rule in rules {
+            // Lookahead also keeps overlapping occurrences of the same term as candidates.
+            let pattern = "(?=(?<![\\p{L}\\p{M}\\p{N}_])(" + NSRegularExpression.escapedPattern(for: rule.term) + ")(?![\\p{L}\\p{M}\\p{N}_]))"
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive) else { continue }
+            candidates += regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).map {
+                (range: $0.range(at: 1), replacement: rule.replacement)
             }
+        }
+        var selected: [(range: NSRange, replacement: String)] = []
+        for candidate in candidates {
+            if !selected.contains(where: { NSIntersectionRange($0.range, candidate.range).length > 0 }) {
+                selected.append(candidate)
+            }
+        }
+        let result = NSMutableString(string: text)
+        for match in selected.sorted(by: { $0.range.location > $1.range.location }) {
+            result.replaceCharacters(in: match.range, with: match.replacement)
         }
         return result as String
     }
