@@ -1,0 +1,116 @@
+import Foundation
+import SwiftData
+import Testing
+@testable import Utter
+
+@MainActor struct HistoryTests {
+    private func container() throws -> ModelContainer {
+        try ModelContainer(for: DictionaryEntry.self, DictationRecord.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+    }
+    private func settings() -> HistorySettings {
+        let defaults = UserDefaults(suiteName: "utter-history-test-\(UUID())")!
+        let settings = HistorySettings(defaults: defaults)
+        settings.retention = .forever
+        return settings
+    }
+    private func completion(at date: Date, raw: String = "heard", cleaned: String = "written") -> DictationCompleted {
+        .init(raw: raw, cleaned: cleaned, app: .init(bundleID: "test.app", appName: "Test App", processID: 1), timestamp: date)
+    }
+
+    @Test func savesCompletionAndReloadsTextMetadataNewestFirst() throws {
+        let container = try container(), settings = settings()
+        let store = PersonalDataStore(container: container, settings: settings)
+        let now = Date()
+        try store.record(completion(at: now.addingTimeInterval(-60)))
+        try store.record(completion(at: now, raw: "raw words", cleaned: "clean words"))
+        let reloaded = PersonalDataStore(container: container, settings: settings)
+        #expect(reloaded.records.count == 2)
+        let record = try #require(reloaded.records.first)
+        #expect(record.rawText == "raw words")
+        #expect(record.cleanedText == "clean words")
+        #expect(record.timestamp == now)
+        #expect(record.appName == "Test App")
+        #expect(record.bundleID == "test.app")
+        #expect(record.durationSeconds == nil)
+    }
+    @Test func searchMatchesRawOrCleanedCaseInsensitively() throws {
+        let store = PersonalDataStore(container: try container(), settings: settings())
+        try store.record(completion(at: Date(), raw: "heard rajshekar", cleaned: "Hello Rajashekar"))
+        #expect(DictationRecord.matching(store.records, query: "RAJSHEKAR").count == 1)
+        #expect(DictationRecord.matching(store.records, query: " hello ").count == 1)
+        #expect(DictationRecord.matching(store.records, query: "absent").isEmpty)
+        #expect(DictationRecord.matching(store.records, query: "  ").count == 1)
+    }
+    @Test(arguments: [HistoryRetention.forever, .thirtyDays, .sevenDays, .off])
+    func retentionPrunesOnlyExpiredHistory(retention: HistoryRetention) throws {
+        let store = PersonalDataStore(container: try container(), settings: settings())
+        let now = Date(timeIntervalSince1970: 2_000_000_000)
+        for days in [0, 7, 8, 30, 31] {
+            try store.record(completion(at: now.addingTimeInterval(Double(-days * 86400))))
+        }
+        try store.addEntry(term: "Utter", replacement: nil)
+        store.settings.retention = retention
+        try store.prune(now: now)
+        let expected: Int
+        switch retention {
+        case .forever: expected = 5
+        case .thirtyDays: expected = 4
+        case .sevenDays: expected = 2
+        case .off: expected = 0
+        }
+        #expect(store.records.count == expected)
+        #expect(store.entries.count == 1)
+    }
+    @Test func offSkipsSavingAndCompletionPrunesExpiredRecords() throws {
+        let store = PersonalDataStore(container: try container(), settings: settings())
+        let now = Date()
+        store.settings.retention = .off
+        try store.record(completion(at: now))
+        #expect(store.records.isEmpty)
+        store.settings.retention = .forever
+        try store.record(completion(at: now.addingTimeInterval(-40 * 86400)))
+        store.settings.retention = .sevenDays
+        try store.record(completion(at: now), now: now)
+        #expect(store.records.count == 1)
+        #expect(store.records.first?.timestamp == now)
+    }
+    @Test func deletionAndClearKeepDictionary() throws {
+        let container = try container(), settings = settings()
+        let store = PersonalDataStore(container: container, settings: settings)
+        try store.addEntry(term: "rajshekar", replacement: "Rajashekar")
+        try store.record(completion(at: Date()))
+        try store.record(completion(at: Date()))
+        try store.deleteRecord(#require(store.records.first))
+        #expect(store.records.count == 1)
+        try store.clearHistory()
+        let reloaded = PersonalDataStore(container: container, settings: settings)
+        #expect(reloaded.records.isEmpty)
+        #expect(reloaded.entries.count == 1)
+    }
+    @Test func dictionaryCRUDPersistsAndFeedsHintsAndReplacements() throws {
+        let container = try container(), settings = settings()
+        let store = PersonalDataStore(container: container, settings: settings)
+        try store.addEntry(term: "  rajshekar ", replacement: "Rajashekar")
+        try store.addEntry(term: "Utter", replacement: "  ")
+        #expect(store.hints == ["rajshekar", "Utter"])
+        #expect(store.replace("RAJSHEKAR uses Utter") == "Rajashekar uses Utter")
+        let reloaded = PersonalDataStore(container: container, settings: settings)
+        let entry = try #require(reloaded.entries.first)
+        #expect(entry.replacement == "Rajashekar")
+        try reloaded.editEntry(entry, term: "raj", replacement: "Raj")
+        #expect(reloaded.hints == ["raj", "Utter"])
+        #expect(reloaded.replace("RAJ") == "Raj")
+        try reloaded.deleteEntry(entry)
+        #expect(reloaded.entries.count == 1)
+        #expect(throws: (any Error).self) { try reloaded.addEntry(term: " \n", replacement: nil) }
+    }
+    @Test func retentionSettingPersists() {
+        let name = "utter-retention-test-\(UUID())"
+        let defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        let first = HistorySettings(defaults: defaults)
+        #expect(first.retention == .thirtyDays)
+        first.retention = .sevenDays
+        #expect(HistorySettings(defaults: defaults).retention == .sevenDays)
+    }
+}

@@ -1,6 +1,7 @@
 import SwiftUI
 
 @main struct UtterApp: App {
+    @Environment(\.openWindow) private var openWindow
     @NSApplicationDelegateAdaptor(UtterAppDelegate.self) private var delegate
     private var model: AppModel { delegate.model }
     var body: some Scene {
@@ -16,13 +17,19 @@ import SwiftUI
             }
             if model.pipeline.state != .idle { Button("Cancel Dictation") { model.pipeline.cancel() } }
             Divider()
+            Button("History…") { openWindow(id: "history"); NSApp.activate() }
             SettingsLink { Text("Settings…") }.keyboardShortcut(",")
             Button("Permissions…") { model.showPermissions() }
             Divider()
             Button("Quit Utter") { model.quit() }.keyboardShortcut("q")
         }
+        Window("Utter History", id: "history") {
+            HistoryView(store: model.personalData)
+        }.defaultSize(width: 1100, height: 650)
+            .defaultLaunchBehavior(.suppressed)
         Settings {
             SettingsView(settings: model.settings, keychain: model.keychain, onHotkeyChange: model.hotkeyChanged)
+                .environment(model.personalData)
         }
     }
 }
