@@ -15,7 +15,8 @@ import SwiftData
     init(container: ModelContainer? = nil, settings: HistorySettings? = nil) {
         self.settings = settings ?? HistorySettings()
         do {
-            let container = try container ?? ModelContainer(for: DictionaryEntry.self, DictationRecord.self)
+            let container = try container ?? ModelContainer(for: DictionaryEntry.self, DictationRecord.self,
+                                                            configurations: Self.persistentConfiguration())
             self.container = container
             let context = ModelContext(container)
             context.autosaveEnabled = false
