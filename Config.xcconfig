@@ -1,0 +1,2 @@
+// Optional local Apple Development team and identity; never commit personal signing settings.
+#include? "signing.xcconfig"

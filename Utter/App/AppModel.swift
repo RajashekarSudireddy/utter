@@ -1,0 +1,78 @@
+import AppKit
+import Observation
+import SwiftUI
+
+@MainActor @Observable final class AppModel {
+    let settings = AppSettings()
+    let permissions = PermissionManager()
+    let keychain = KeychainStore()
+    let hotkey = HotkeyMonitor()
+    let overlay = RecordingOverlay()
+    let recorder = AudioRecorder()
+    let pipeline: DictationPipeline
+    private var permissionWindow: NSWindow?
+
+    init() {
+        pipeline = DictationPipeline(recorder: recorder,
+                                     transcription: OpenRouterTranscriptionEngine(settings: settings, keychain: keychain),
+                                     cleanup: PassthroughCleanupEngine(), inserter: TextInserter()) {
+            guard let app = NSWorkspace.shared.frontmostApplication,
+                  app.bundleIdentifier != Bundle.main.bundleIdentifier else { return nil }
+            return .init(bundleID: app.bundleIdentifier, appName: app.localizedName ?? "App", processID: app.processIdentifier)
+        }
+        hotkey.preset = settings.hotkey
+        hotkey.onAction = { [weak self] action in
+            guard let self else { return }
+            switch action {
+            case .start:
+                if permissions.ready {
+                    pipeline.start()
+                    overlay.model.locked = hotkey.isLocked
+                }
+                else { hotkey.reset(); showPermissions() }
+            case .stop: pipeline.stop()
+            case .cancel: pipeline.cancel()
+            }
+        }
+        pipeline.onStateChange = { [weak self] state in
+            guard let self else { return }
+            overlay.show(state)
+            if state != .recording { hotkey.reset() }
+        }
+        overlay.model.dismiss = { [weak self] in self?.pipeline.dismissError() }
+        recorder.onLevel = { [weak self] in self?.overlay.model.level = $0 }
+        permissions.onRefresh = { [weak self] in
+            guard let self else { return false }
+            guard permissions.inputMonitoring else {
+                hotkey.stop()
+                if pipeline.state == .recording { pipeline.cancel() }
+                return false
+            }
+            return hotkey.start()
+        }
+    }
+    func start() {
+        permissions.start()
+        if !permissions.ready { showPermissions() }
+    }
+    func hotkeyChanged() { pipeline.cancel(); hotkey.preset = settings.hotkey }
+    func showPermissions() {
+        if permissionWindow == nil {
+            let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 520, height: 580),
+                                  styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            window.title = "Utter Permissions"
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: PermissionsView(permissions: permissions))
+            window.center(); permissionWindow = window
+        }
+        NSApp.activate()
+        permissionWindow?.makeKeyAndOrderFront(nil)
+    }
+    func quit() { NSApp.terminate(nil) }
+    func shutdown() async {
+        permissions.onRefresh = nil
+        permissions.stop()
+        hotkey.stop()
+        await pipeline.shutdown()
+    }
+}
