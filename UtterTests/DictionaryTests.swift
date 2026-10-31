@@ -20,6 +20,23 @@ struct DictionaryTests {
         #expect(DictionaryReplacer.replace("untouched", rules: []) == "untouched")
         #expect(DictionaryReplacer.replace("untouched", rules: [.init(term: " ", replacement: "bad")]) == "untouched")
     }
+    @Test func overlappingPhrasesAtDifferentOffsetsPreferLongest() {
+        let rules: [DictionaryReplacer.Rule] = [.init(term: "new york", replacement: "NY"),
+                                               .init(term: "york city", replacement: "YC"),
+                                               .init(term: "YC", replacement: "city")]
+        #expect(DictionaryReplacer.replace("new york city", rules: rules) == "new YC")
+        #expect(DictionaryReplacer.replace("NEW YORK CITY", rules: rules.reversed()) == "NEW YC")
+    }
+    @Test func equalLengthOverlapsUseDictionaryOrder() {
+        let rules: [DictionaryReplacer.Rule] = [.init(term: "b c", replacement: "BC"), .init(term: "a b", replacement: "AB")]
+        #expect(DictionaryReplacer.replace("a b c", rules: rules) == "a BC")
+        #expect(DictionaryReplacer.replace("a b c", rules: rules.reversed()) == "AB c")
+    }
+    @Test func keepsOverlappingOccurrencesUntilHigherPriorityMatchesAreSelected() {
+        let rules: [DictionaryReplacer.Rule] = [.init(term: "head a", replacement: "H"), .init(term: "a a", replacement: "X")]
+        #expect(DictionaryReplacer.replace("head a a a", rules: rules) == "H X")
+        #expect(DictionaryReplacer.replace("a a a", rules: [rules[1]]) == "X a")
+    }
     @Test func hintsPreserveOrderTrimDeduplicateAndCapCount() {
         let terms = ["  Utter  ", "", "utter", "SwiftData"] + (0..<100).map { "term\($0)" }
         let hints = DictionaryHints.bounded(terms)

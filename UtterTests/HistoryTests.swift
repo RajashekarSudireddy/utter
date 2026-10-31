@@ -17,6 +17,32 @@ import Testing
         .init(raw: raw, cleaned: cleaned, app: .init(bundleID: "test.app", appName: "Test App", processID: 1), timestamp: date)
     }
 
+    @Test func productionConfigurationUsesUtterApplicationSupportDirectory() throws {
+        let configuration = try PersonalDataStore.persistentConfiguration()
+        let support = try #require(FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first)
+        let expected = support.appendingPathComponent("com.rajashekar.utter/PersonalData.store")
+        #expect(configuration.url.standardizedFileURL == expected.standardizedFileURL)
+        #expect(!configuration.isStoredInMemoryOnly)
+    }
+
+    @Test func persistentConfigurationCreatesDirectoryAndReopensSavedData() throws {
+        let support = FileManager.default.temporaryDirectory.appendingPathComponent("utter-store-test-\(UUID())", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: support) }
+        let configuration = try PersonalDataStore.persistentConfiguration(applicationSupportDirectory: support)
+        #expect(FileManager.default.fileExists(atPath: configuration.url.deletingLastPathComponent().path))
+        do {
+            let container = try ModelContainer(for: DictionaryEntry.self, DictationRecord.self, configurations: configuration)
+            let store = PersonalDataStore(container: container, settings: settings())
+            try store.addEntry(term: "Utter", replacement: nil)
+            try store.record(completion(at: Date()))
+        }
+        let reopened = try ModelContainer(for: DictionaryEntry.self, DictationRecord.self, configurations: configuration)
+        let store = PersonalDataStore(container: reopened, settings: settings())
+        #expect(store.entries.map(\.term) == ["Utter"])
+        #expect(store.records.first?.cleanedText == "written")
+        #expect(store.available)
+    }
+
     @Test func savesCompletionAndReloadsTextMetadataNewestFirst() throws {
         let container = try container(), settings = settings()
         let store = PersonalDataStore(container: container, settings: settings)
