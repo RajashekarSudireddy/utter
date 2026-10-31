@@ -61,6 +61,8 @@ Open **Utter → Settings…**, enter an OpenRouter API key, and click **Save Ke
 
 A single short tap does nothing. Two short taps within 350 ms lock recording on; another tap stops it. **Esc cancels**, including a pending transcription. Recordings automatically stop and transcribe at 10 minutes. Settings also offers Right Command, Fn, and Control+Option. Modifier events are observed, not swallowed, so system/app shortcuts still apply. For Fn, set System Settings → Keyboard → “Press 🌐 key to” → “Do Nothing”. The first 150 ms of a hold are intentionally not recorded.
 
+**Quit Utter** cancels dictation and waits for pending audio deletion and clipboard restoration before exiting. This also applies to cancelled requests that are still finishing cleanup. A paste already sent to the target app cannot be undone by cancellation or quitting.
+
 The target app/window should remain open with the desired insertion point. M1 remembers the application process, not a specific document or text selection. Very slow apps may read the clipboard later than the restore delay; if pasting fails, use **Copy: [last transcript]** in the menu. Secure fields and apps that reject synthetic paste may not accept insertion. Error messages stay visible until dismissed or the next recording starts.
 
 ## Audio and privacy
@@ -84,7 +86,7 @@ LLM cleanup, per-app tone, personal dictionary, SwiftData, and history are inten
 
 ## Verification
 
-Swift Testing also verifies synthetic 48 kHz stereo audio converts to a compact, readable mono 16 kHz AAC file. It covers the pipeline state sequence, duplicate input, captured app/hints, cancellation and late responses, error recovery, recording timeout, failed insertion, hotkey timing/locking, OpenRouter JSON and errors, and pasteboard item/type preservation and concurrent-copy protection. Tests use mocks and private pasteboards; they do not record audio or paste into your apps.
+Swift Testing also verifies synthetic 48 kHz stereo audio converts to a compact, readable mono 16 kHz AAC file. It covers the pipeline state sequence, duplicate input, captured app/hints, cancellation and late responses, shutdown during transcription and clipboard restoration (including previously cancelled work), error recovery, recording timeout, failed insertion, hotkey timing/locking, OpenRouter JSON and errors, and pasteboard item/type preservation and concurrent-copy protection. Tests use mocks and private pasteboards; they do not record audio or paste into your apps.
 
 Manual checklist (requires a person, real microphone, API key, and permissions):
 
@@ -94,6 +96,7 @@ Manual checklist (requires a person, real microphone, API key, and permissions):
 - [ ] In TextEdit, hold Right Option and release: meter responds, pill keeps focus in TextEdit, transcript pastes.
 - [ ] A short tap does nothing; double-tap locks; another tap stops; all four presets work.
 - [ ] Esc cancels recording and in-flight transcription; no delayed text appears.
+- [ ] Quit during transcription, after cancelling a request, and just after paste: Utter waits for audio deletion and restores the original clipboard (or preserves a new copy) before exiting.
 - [ ] Switch apps while recording; insertion returns to the original app. Close that app; transcript remains copyable.
 - [ ] Copy rich text/files before dictation; clipboard items/types return after paste. Copy something new during the delay; that new copy remains.
 - [ ] Missing/invalid key, insufficient credits, offline/timeout, unavailable microphone, and no speech show clear errors.

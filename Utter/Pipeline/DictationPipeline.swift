@@ -35,9 +35,10 @@ struct DictationCompleted: Equatable, Sendable {
     private let removeFile: (URL) -> Void
     private let maxDuration: Duration
     private var context: DictationContext?
-    private var work: Task<Void, Never>?
+    private var work: [UUID: Task<Void, Never>] = [:]
     private var limit: Task<Void, Never>?
     private var generation = UUID()
+    private var isShuttingDown = false
 
     init(recorder: AudioRecording, transcription: TranscriptionEngine, cleanup: CleanupEngine,
          inserter: TextInserting, maxDuration: Duration = .seconds(600),
@@ -49,7 +50,7 @@ struct DictationCompleted: Equatable, Sendable {
     }
 
     func start(hints: [String] = []) {
-        guard state == .idle || isError else { return }
+        guard !isShuttingDown, state == .idle || isError else { return }
         guard var app = frontmostApp() else { fail("Focus an app with a text field before dictating."); return }
         app.hints = hints
         do {
@@ -69,10 +70,14 @@ struct DictationCompleted: Equatable, Sendable {
         do { url = try recorder.stop() } catch { fail(error.localizedDescription); return }
         state = .transcribing
         let token = generation
-        work = Task { [weak self] in
+        work[token] = Task { [weak self] in
             guard let self else { return }
-            defer { self.removeFile(url) }
+            defer {
+                self.removeFile(url)
+                self.work[token] = nil
+            }
             do {
+                try Task.checkCancellation()
                 let raw = try await transcription.transcribe(audioURL: url, hints: context.hints)
                 guard isCurrent(token) else { return }
                 guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -99,8 +104,15 @@ struct DictationCompleted: Equatable, Sendable {
     func cancel() {
         generation = UUID()
         limit?.cancel(); limit = nil
-        work?.cancel(); work = nil
+        for task in work.values { task.cancel() }
         recorder.cancel(); context = nil; state = .idle
+    }
+    /// Normal termination must wait for audio deletion and any in-flight paste restoration.
+    func shutdown() async {
+        isShuttingDown = true
+        cancel()
+        let pending = Array(work.values)
+        for task in pending { await task.value }
     }
     func dismissError() { if isError { state = .idle } }
     private var isError: Bool { if case .error = state { true } else { false } }

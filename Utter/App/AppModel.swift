@@ -68,5 +68,11 @@ import SwiftUI
         NSApp.activate()
         permissionWindow?.makeKeyAndOrderFront(nil)
     }
-    func quit() { pipeline.cancel(); hotkey.stop(); NSApp.terminate(nil) }
+    func quit() { NSApp.terminate(nil) }
+    func shutdown() async {
+        permissions.onRefresh = nil
+        permissions.stop()
+        hotkey.stop()
+        await pipeline.shutdown()
+    }
 }

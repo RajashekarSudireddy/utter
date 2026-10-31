@@ -17,6 +17,7 @@ import Observation
             MainActor.assumeIsolated { self?.refresh() }
         }
     }
+    func stop() { timer?.invalidate(); timer = nil }
     func refresh() {
         microphone = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         accessibility = AXIsProcessTrusted()

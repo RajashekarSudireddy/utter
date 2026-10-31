@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Testing
 @testable import Utter
 
@@ -6,7 +6,7 @@ import Testing
     var starts = 0
     var cancelled = false
     var startError: Error?
-    let url = URL(fileURLWithPath: "/tmp/utter-test.m4a")
+    var url = URL(fileURLWithPath: "/tmp/utter-test.m4a")
     func start() throws { if let startError { throw startError }; starts += 1 }
     func stop() throws -> URL { url }
     func cancel() { cancelled = true }
@@ -34,8 +34,10 @@ import Testing
     var texts: [String] = []
     var app: DictationContext?
     var error: Error?
+    var operation: ((String) async throws -> Void)?
     func insert(_ text: String, into app: DictationContext) async throws {
         if let error { throw error }
+        try await operation?(text)
         texts.append(text); self.app = app
     }
 }
@@ -93,6 +95,80 @@ import Testing
         #expect(pipeline.state == .idle)
         #expect(inserter.texts.isEmpty)
         #expect(recorder.cancelled)
+    }
+
+    @Test(arguments: [false, true]) func shutdownWaitsForTranscriptionCleanup(afterPriorCancel: Bool) async throws {
+        let recorder = MockRecorder(), stt = MockTranscription(), inserter = MockInserter()
+        recorder.url = FileManager.default.temporaryDirectory.appendingPathComponent("utter-shutdown-\(UUID()).m4a")
+        try Data([1, 2, 3]).write(to: recorder.url)
+        defer { try? FileManager.default.removeItem(at: recorder.url) }
+        stt.suspended = true
+        let pipeline = DictationPipeline(recorder: recorder, transcription: stt, cleanup: MockCleanup(), inserter: inserter,
+                                         frontmostApp: { app })
+        pipeline.start(); pipeline.stop()
+        await settle { stt.continuation != nil }
+        if afterPriorCancel {
+            pipeline.cancel()
+            pipeline.start()
+        }
+        var shutdownFinished = false
+        let shutdown = Task { await pipeline.shutdown(); shutdownFinished = true }
+        await settle { recorder.cancelled && pipeline.state == .idle }
+        #expect(!shutdownFinished)
+        #expect(FileManager.default.fileExists(atPath: recorder.url.path))
+        let starts = recorder.starts
+        pipeline.start()
+        #expect(recorder.starts == starts)
+        stt.continuation?.resume(returning: "late response")
+        await shutdown.value
+        #expect(shutdownFinished)
+        #expect(!FileManager.default.fileExists(atPath: recorder.url.path))
+        #expect(inserter.texts.isEmpty)
+        #expect(pipeline.state == .idle)
+    }
+
+    @Test(arguments: [false, true]) func shutdownWaitsForClipboardRestoration(newCopy: Bool) async throws {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let first = NSPasteboardItem()
+        first.setString("original", forType: .string)
+        first.setData(Data([1, 2, 3]), forType: .init("com.utter.test.binary"))
+        let second = NSPasteboardItem()
+        second.setString("second", forType: .string)
+        pasteboard.writeObjects([first, second])
+        let snapshot = try PasteboardSnapshot(pasteboard: pasteboard)
+        let textInserter = TextInserter(pasteboard: pasteboard)
+        let inserter = MockInserter()
+        var postedPaste = false
+        inserter.operation = { text in
+            try await textInserter.pasteAndRestore(text) { postedPaste = true }
+        }
+        var removedAudio = false
+        var completed = false
+        let pipeline = DictationPipeline(recorder: MockRecorder(), transcription: MockTranscription(), cleanup: MockCleanup(),
+                                         inserter: inserter, removeFile: { _ in removedAudio = true }, frontmostApp: { app })
+        pipeline.onCompleted = { _ in completed = true }
+        pipeline.start(); pipeline.stop()
+        await settle { postedPaste }
+        #expect(pasteboard.string(forType: .string) == "cleaned transcript")
+        var shutdownFinished = false
+        let shutdown = Task { await pipeline.shutdown(); shutdownFinished = true }
+        await settle { pipeline.state == .idle }
+        #expect(!shutdownFinished)
+        #expect(!removedAudio)
+        if newCopy {
+            pasteboard.clearContents()
+            pasteboard.setString("new user copy", forType: .string)
+        }
+        await shutdown.value
+        #expect(shutdownFinished)
+        #expect(removedAudio)
+        #expect(!completed)
+        if newCopy {
+            #expect(pasteboard.string(forType: .string) == "new user copy")
+        } else {
+            #expect(try PasteboardSnapshot(pasteboard: pasteboard) == snapshot)
+        }
     }
 
     @Test func failureDeletesAudioAndCanRetry() async {

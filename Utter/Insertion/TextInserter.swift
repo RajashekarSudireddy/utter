@@ -52,6 +52,15 @@ struct PasteboardSnapshot: Equatable {
               let up = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: false) else {
             throw UtterError.message("Could not send the paste shortcut. Copy the transcript from Utter's menu.")
         }
+        try await pasteAndRestore(text) {
+            down.flags = .maskCommand; up.flags = .maskCommand
+            down.post(tap: .cghidEventTap); up.post(tap: .cghidEventTap)
+        }
+    }
+
+    /// Kept separate from app activation so restoration can be tested without global keystrokes.
+    func pasteAndRestore(_ text: String, postPaste: () -> Void) async throws {
+        try Task.checkCancellation()
         let snapshot = try PasteboardSnapshot(pasteboard: pasteboard)
         pasteboard.clearContents()
         guard pasteboard.setString(text, forType: .string) else {
@@ -59,8 +68,7 @@ struct PasteboardSnapshot: Equatable {
             throw UtterError.message("Could not write the transcript to the clipboard.")
         }
         let changeCount = pasteboard.changeCount
-        down.flags = .maskCommand; up.flags = .maskCommand
-        down.post(tap: .cghidEventTap); up.post(tap: .cghidEventTap)
+        postPaste()
         // Restoration must finish even when the pipeline is cancelled during this delay.
         await withCheckedContinuation { continuation in
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { continuation.resume() }

@@ -29,11 +29,20 @@ import SwiftUI
 
 @MainActor final class UtterAppDelegate: NSObject, NSApplicationDelegate {
     let model = AppModel()
+    private var termination: Task<Void, Never>?
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Hosted unit tests load the app but must not start TCC/onboarding or global taps.
         guard NSClassFromString("XCTestCase") == nil,
               ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
         model.start()
     }
-    func applicationWillTerminate(_ notification: Notification) { model.pipeline.cancel(); model.hotkey.stop() }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if termination == nil {
+            termination = Task {
+                await model.shutdown()
+                sender.reply(toApplicationShouldTerminate: true)
+            }
+        }
+        return .terminateLater
+    }
 }
