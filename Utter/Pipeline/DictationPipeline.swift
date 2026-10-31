@@ -29,6 +29,7 @@ struct DictationCompleted: Equatable, Sendable {
     var onCompleted: ((DictationCompleted) -> Void)?
     private let recorder: AudioRecording
     private let transcription: TranscriptionEngine
+    private let postprocess: (String) -> String
     private let cleanup: CleanupEngine
     private let inserter: TextInserting
     private let frontmostApp: () -> DictationContext?
@@ -43,10 +44,11 @@ struct DictationCompleted: Equatable, Sendable {
     init(recorder: AudioRecording, transcription: TranscriptionEngine, cleanup: CleanupEngine,
          inserter: TextInserting, maxDuration: Duration = .seconds(600),
          removeFile: @escaping (URL) -> Void = { try? FileManager.default.removeItem(at: $0) },
+         postprocess: @escaping (String) -> String = { $0 },
          frontmostApp: @escaping () -> DictationContext?) {
         self.recorder = recorder; self.transcription = transcription; self.cleanup = cleanup
         self.inserter = inserter; self.maxDuration = maxDuration
-        self.removeFile = removeFile; self.frontmostApp = frontmostApp
+        self.removeFile = removeFile; self.frontmostApp = frontmostApp; self.postprocess = postprocess
     }
 
     func start(hints: [String] = []) {
@@ -84,7 +86,8 @@ struct DictationCompleted: Equatable, Sendable {
                     throw UtterError.message("No speech was detected. Try again.")
                 }
                 state = .cleaning
-                let cleaned = try await cleanup.clean(raw, context: context)
+                let prepared = try await cleanup.clean(raw, context: context)
+                let cleaned = postprocess(prepared)
                 guard isCurrent(token) else { return }
                 guard !cleaned.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                     throw UtterError.message("The prepared transcript was empty. Try again.")

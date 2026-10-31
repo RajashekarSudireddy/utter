@@ -67,9 +67,9 @@ The target app/window should remain open with the desired insertion point. M1 re
 
 ## Audio and privacy
 
-`AVAudioEngine` captures microphone input, converts it to **mono 16 kHz**, and writes **32 kbps AAC in an m4a container** in the system temporary directory. On stop, the complete file is sent as base64 JSON to `https://openrouter.ai/api/v1/audio/transcriptions`; no live streaming occurs. The temporary recording is deleted after success, error, or cancellation (a cancelled request deletes it when its asynchronous task unwinds). Force-quitting or a crash can leave `utter-*.m4a` files in the system temp directory. No transcript history is persisted in M1; the last successful preparation is held in memory for manual copy.
+`AVAudioEngine` captures microphone input, converts it to **mono 16 kHz**, and writes **32 kbps AAC in an m4a container** in the system temporary directory. On stop, the complete file is sent as base64 JSON to `https://openrouter.ai/api/v1/audio/transcriptions`; no live streaming occurs. The temporary recording is deleted after success, error, or cancellation (a cancelled request deletes it when its asynchronous task unwinds). Force-quitting or a crash can leave `utter-*.m4a` files in the system temp directory. Completed dictations persist raw and final text locally in SwiftData, with 30-day retention by default. Settings → Keep history offers Forever, 30 days, 7 days, or Off. Launch, new completions, and retention changes prune expired text. Off clears saved history and stops saving; the last prepared transcript stays in memory for manual copy. History never stores audio.
 
-OpenRouter and its routed provider process your audio under their policies. Long recordings may time out upstream even below the 10-minute guard; retry with a shorter recording. See the [OpenRouter STT schema](https://openrouter.ai/docs/guides/overview/multimodal/stt). Requests use `input_audio.data` (raw base64), `input_audio.format`, `model`, and `response_format: json`. The optional hints seam uses documented `provider.options` prompts for OpenAI/Groq model families; unsupported families omit hints rather than sending an ignored top-level `prompt`. There is no M1 dictionary UI.
+OpenRouter and its routed provider process your audio under their policies. Long recordings may time out upstream even below the 10-minute guard; retry with a shorter recording. See the [OpenRouter STT schema](https://openrouter.ai/docs/guides/overview/multimodal/stt). Requests use `input_audio.data` (raw base64), `input_audio.format`, `model`, and `response_format: json`. The optional hints seam uses documented `provider.options` prompts for OpenAI/Groq model families; unsupported families omit hints rather than sending an ignored top-level `prompt`. Settings → Dictionary… manages searchable vocabulary and optional “heard as → write as” replacements. Hints preserve creation order, remove duplicates, and are limited to 50 terms, 64 characters each, and 1,024 characters total. Replacements run after cleanup using case-insensitive whole-word matching; longer matching phrases win, and replacements do not cascade.
 
 ## Code map and M2 seams
 
@@ -82,14 +82,25 @@ OpenRouter and its routed provider process your audio under their policies. Long
 - `Settings/AppSettings`: the single settings store for model and hotkey. Keychain and the system login service own secrets and login registration respectively.
 - `App/`, `UI/`: composition, menu, permission onboarding, non-activating overlay.
 
-LLM cleanup, per-app tone, personal dictionary, SwiftData, and history are intentionally deferred to M2.
+Open **History…** from the menu to search raw and cleaned text, browse dictations grouped by day, compare both texts, copy, delete, or clear all with confirmation. Only successful insertions are saved. The menu’s **Copy: [last transcript]** remains available even when insertion fails or history is Off.
+
+- `Dictionary/`: SwiftData dictionary model, bounded hints, pure replacements, and dictionary editor.
+- `History/`: shared personal-data store, text-only history model, retention settings, and history window.
+
+LLM cleanup and per-app tone are owned by the separate M2a milestone.
 
 ## Verification
 
 Swift Testing also verifies synthetic 48 kHz stereo audio converts to a compact, readable mono 16 kHz AAC file. It covers the pipeline state sequence, duplicate input, captured app/hints, cancellation and late responses, shutdown during transcription and clipboard restoration (including previously cancelled work), error recovery, recording timeout, failed insertion, hotkey timing/locking, OpenRouter JSON and errors, and pasteboard item/type preservation and concurrent-copy protection. Tests use mocks and private pasteboards; they do not record audio or paste into your apps.
 
+The dictionary/history tests additionally cover replacement boundaries, case, punctuation, overlapping terms, non-cascading rules, hint limits and order, in-memory SwiftData CRUD/reload, successful-completion persistence, raw/cleaned search, and all retention modes.
+
 Manual checklist (requires a person, real microphone, API key, and permissions):
 
+- [ ] Add/edit/delete/search dictionary entries; confirm names reach live transcription and optional replacements appear in pasted text.
+- [ ] Open History from the menu, select entries across days, search raw and cleaned text, copy, delete, and cancel/confirm Clear All.
+- [ ] Relaunch to verify persistence; change retention to 7 days/30 days/Forever/Off and confirm pruning, with dictionary entries preserved.
+- [ ] Confirm History stays closed at launch and the menu’s last-transcript copy still works with history Off.
 - [ ] Development-signed app retains Accessibility permission across rebuilds; no Dock icon.
 - [ ] First launch shows the checklist; all grants update live; denied/revoked permissions recover after restart.
 - [ ] Save/replace/remove the API key; refresh models; change models; toggle launch at login.

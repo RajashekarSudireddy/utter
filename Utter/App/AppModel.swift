@@ -9,16 +9,22 @@ import SwiftUI
     let hotkey = HotkeyMonitor()
     let overlay = RecordingOverlay()
     let recorder = AudioRecorder()
+    let personalData = PersonalDataStore()
     let pipeline: DictationPipeline
     private var permissionWindow: NSWindow?
 
     init() {
         pipeline = DictationPipeline(recorder: recorder,
                                      transcription: OpenRouterTranscriptionEngine(settings: settings, keychain: keychain),
-                                     cleanup: PassthroughCleanupEngine(), inserter: TextInserter()) {
+                                     cleanup: PassthroughCleanupEngine(), inserter: TextInserter(),
+                                     postprocess: { [personalData] in personalData.replace($0) }) {
             guard let app = NSWorkspace.shared.frontmostApplication,
                   app.bundleIdentifier != Bundle.main.bundleIdentifier else { return nil }
             return .init(bundleID: app.bundleIdentifier, appName: app.localizedName ?? "App", processID: app.processIdentifier)
+        }
+        pipeline.onCompleted = { [weak self] completed in
+            guard let self else { return }
+            do { try personalData.record(completed) } catch { personalData.errorMessage = error.localizedDescription }
         }
         hotkey.preset = settings.hotkey
         hotkey.onAction = { [weak self] action in
@@ -26,7 +32,7 @@ import SwiftUI
             switch action {
             case .start:
                 if permissions.ready {
-                    pipeline.start()
+                    pipeline.start(hints: personalData.hints)
                     overlay.model.locked = hotkey.isLocked
                 }
                 else { hotkey.reset(); showPermissions() }
@@ -52,6 +58,7 @@ import SwiftUI
         }
     }
     func start() {
+        do { try personalData.prune() } catch { personalData.errorMessage = error.localizedDescription }
         permissions.start()
         if !permissions.ready { showPermissions() }
     }

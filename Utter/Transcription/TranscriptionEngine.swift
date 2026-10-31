@@ -23,7 +23,8 @@ struct OpenRouterRequestBuilder {
             "model": model, "input_audio": ["data": audio.base64EncodedString(), "format": format],
             "response_format": "json"
         ]
-        if let hints, !hints.isEmpty {
+        let hints = DictionaryHints.bounded(hints ?? [])
+        if !hints.isEmpty {
             let prompt = "Expected vocabulary: " + hints.joined(separator: ", ")
             // OpenRouter forwards provider options; a top-level prompt is ignored.
             var options: [String: Any] = [:]

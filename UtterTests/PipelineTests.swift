@@ -1,5 +1,6 @@
 import AppKit
 import Testing
+import SwiftData
 @testable import Utter
 
 @MainActor private final class MockRecorder: AudioRecording {
@@ -79,6 +80,33 @@ import Testing
         #expect(completion?.cleaned == "cleaned transcript")
         #expect(completion?.app.processID == 42)
         #expect(pipeline.lastTranscript == "cleaned transcript")
+    }
+
+
+    @Test func postprocessRunsAfterCleanupAndPersistsCompletion() async throws {
+        let container = try ModelContainer(for: DictionaryEntry.self, DictationRecord.self,
+                                           configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+        let defaults = UserDefaults(suiteName: "utter-completion-test-\(UUID())")!
+        let settings = HistorySettings(defaults: defaults)
+        settings.retention = .forever
+        let store = PersonalDataStore(container: container, settings: settings)
+        try store.addEntry(term: "cleaned", replacement: "Final")
+        let stt = MockTranscription(), cleanup = MockCleanup(), inserter = MockInserter()
+        let pipeline = DictationPipeline(recorder: MockRecorder(), transcription: stt, cleanup: cleanup,
+                                         inserter: inserter, removeFile: { _ in },
+                                         postprocess: { store.replace($0) }, frontmostApp: { app })
+        pipeline.onCompleted = { completed in
+            do { try store.record(completed) } catch { Issue.record("History save failed: \(error)") }
+        }
+        pipeline.start(hints: store.hints); pipeline.stop()
+        await settle { !store.records.isEmpty }
+        #expect(stt.hints == ["cleaned"])
+        #expect(cleanup.context?.hints == ["cleaned"])
+        #expect(inserter.texts == ["Final transcript"])
+        #expect(pipeline.lastTranscript == "Final transcript")
+        let reloaded = PersonalDataStore(container: container, settings: settings)
+        #expect(reloaded.records.first?.cleanedText == "Final transcript")
+        #expect(reloaded.records.first?.rawText == "raw transcript")
     }
 
     @Test func cancellationIgnoresLateNetworkResponseAndDeletesAudio() async {

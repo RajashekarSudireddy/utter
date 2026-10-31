@@ -46,6 +46,7 @@ struct SettingsView: View {
                 Text("For Fn, set “Press 🌐 key to” to “Do Nothing” in System Settings → Keyboard. Modifier shortcuts may also affect the focused app.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            PersonalDataSettingsView()
             Section("General") {
                 Toggle("Launch at login", isOn: $launchAtLogin)
                     .onChange(of: launchAtLogin) { _, enabled in
