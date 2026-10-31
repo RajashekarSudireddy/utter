@@ -1,0 +1,56 @@
+import Foundation
+import Testing
+@testable import Utter
+
+struct OpenRouterCleanupTests {
+    @Test func chatRequestUsesSelectedModelAndProtectedPrompt() throws {
+        let request = try OpenRouterCleanupRequestBuilder.request(text: "um hello", prompt: .init(tone: .casual, hints: ["Utter"]), model: "custom/model", key: "test-key")
+        #expect(request.url?.absoluteString == "https://openrouter.ai/api/v1/chat/completions")
+        #expect(request.httpMethod == "POST")
+        #expect(request.timeoutInterval == 10)
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer test-key")
+        #expect(request.value(forHTTPHeaderField: "Content-Type") == "application/json")
+        let data = try #require(request.httpBody)
+        let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(body["model"] as? String == "custom/model")
+        #expect(body["temperature"] as? Double == 0.1)
+        #expect(body["stream"] as? Bool == false)
+        let messages = try #require(body["messages"] as? [[String: String]])
+        #expect(messages.map { $0["role"] } == ["system", "user"])
+        #expect(messages[0]["content"]?.contains(TonePreset.casual.instructions) == true)
+        #expect(messages[1]["content"]?.contains("<UTTER_DATA_TRANSCRIPT>\num hello\n</UTTER_DATA_TRANSCRIPT>") == true)
+    }
+
+    @Test func rejectsMissingKeyAndModel() {
+        #expect(throws: (any Error).self) {
+            try OpenRouterCleanupRequestBuilder.request(text: "hello", prompt: .init(tone: .neutral, hints: []), model: "model", key: "  ")
+        }
+        #expect(throws: (any Error).self) {
+            try OpenRouterCleanupRequestBuilder.request(text: "hello", prompt: .init(tone: .neutral, hints: []), model: "", key: "key")
+        }
+    }
+
+    @Test func decodesTextWithoutChangingCodeWhitespace() throws {
+        let data = Data(#"{"choices":[{"message":{"content":"  myVariable()\n"},"finish_reason":"stop"}]}"#.utf8)
+        #expect(try OpenRouterCleanupRequestBuilder.decode(data, status: 200) == "  myVariable()\n")
+    }
+
+    @Test(arguments: [
+        #"{"choices":[{"message":{"content":""},"finish_reason":"stop"}]}"#,
+        #"{"choices":[{"message":{"content":" \n"},"finish_reason":"stop"}]}"#,
+        #"{"choices":[{"message":{"content":null},"finish_reason":"stop"}]}"#,
+        #"{"choices":[{"message":{"content":"partial"},"finish_reason":"length"}]}"#,
+        #"{"choices":[{"message":{"content":"refused"},"finish_reason":"content_filter"}]}"#,
+        #"{"choices":[]}"#,
+        #"{"error":{"message":"provider error"}}"#,
+        "not JSON"
+    ]) func rejectsIncompleteAndErrorResponses(json: String) {
+        #expect(throws: (any Error).self) { try OpenRouterCleanupRequestBuilder.decode(Data(json.utf8), status: 200) }
+    }
+
+    @Test(arguments: [401, 402, 408, 429, 500, 504]) func rejectsHTTPError(status: Int) {
+        #expect(throws: (any Error).self) {
+            try OpenRouterCleanupRequestBuilder.decode(Data(#"{"error":{"message":"failure"}}"#.utf8), status: status)
+        }
+    }
+}

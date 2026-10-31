@@ -6,6 +6,7 @@ import Observation
     var state: DictationPipeline.State = .idle
     var level: Float = 0
     var locked = false
+    var notice: String?
     var dismiss: (() -> Void)?
 }
 
@@ -17,6 +18,7 @@ private final class OverlayPanel: NSPanel {
 @MainActor final class RecordingOverlay {
     let model = OverlayModel()
     private let panel: NSPanel
+    private var noticeTask: Task<Void, Never>?
     init() {
         panel = OverlayPanel(contentRect: .init(x: 0, y: 0, width: 420, height: 92),
                              styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -28,8 +30,23 @@ private final class OverlayPanel: NSPanel {
         panel.contentView = NSHostingView(rootView: OverlayView(model: model))
     }
     func show(_ state: DictationPipeline.State) {
+        noticeTask?.cancel(); noticeTask = nil
+        model.notice = nil
         model.state = state
         if state == .idle { panel.orderOut(nil); return }
+        presentPanel()
+    }
+    func showNotice(_ message: String) {
+        noticeTask?.cancel()
+        model.notice = message
+        presentPanel()
+        noticeTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            self?.model.notice = nil
+            self?.panel.orderOut(nil)
+        }
+    }
+    private func presentPanel() {
         let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main
         if let frame = screen?.visibleFrame {
             panel.setFrameOrigin(.init(x: frame.midX - panel.frame.width / 2, y: frame.minY + 28))
@@ -42,7 +59,10 @@ private struct OverlayView: View {
     let model: OverlayModel
     var body: some View {
         HStack(spacing: 12) {
-            if model.state == .recording {
+            if let notice = model.notice {
+                Image(systemName: "text.bubble")
+                Text(notice).font(.callout).accessibilityAddTraits(.updatesFrequently)
+            } else if model.state == .recording {
                 Image(systemName: "mic.fill").foregroundStyle(.red)
                 VStack(alignment: .leading, spacing: 5) {
                     Text(model.locked ? "Recording locked · Tap to stop" : "Recording · Esc to cancel").font(.callout.weight(.medium))
