@@ -16,7 +16,7 @@ import SwiftUI
     init() {
         pipeline = DictationPipeline(recorder: recorder,
                                      transcription: OpenRouterTranscriptionEngine(settings: settings, keychain: keychain),
-                                     cleanup: PassthroughCleanupEngine(), inserter: TextInserter(),
+                                     cleanup: SelectedCleanupEngine(settings: settings.cleanup, keychain: keychain), inserter: TextInserter(),
                                      postprocess: { [personalData] in personalData.replace($0) }) {
             guard let app = NSWorkspace.shared.frontmostApplication,
                   app.bundleIdentifier != Bundle.main.bundleIdentifier else { return nil }
@@ -45,6 +45,7 @@ import SwiftUI
             overlay.show(state)
             if state != .recording { hotkey.reset() }
         }
+        pipeline.onCleanupFallback = { [weak self] in self?.overlay.showNotice($0) }
         overlay.model.dismiss = { [weak self] in self?.pipeline.dismissError() }
         recorder.onLevel = { [weak self] in self?.overlay.model.level = $0 }
         permissions.onRefresh = { [weak self] in

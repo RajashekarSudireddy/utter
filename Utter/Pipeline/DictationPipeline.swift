@@ -24,6 +24,7 @@ struct DictationCompleted: Equatable, Sendable {
     }
     private(set) var state: State = .idle { didSet { onStateChange?(state) } }
     private(set) var lastTranscript = ""
+    var onCleanupFallback: ((String) -> Void)?
     var onStateChange: ((State) -> Void)?
     /// M2 history can subscribe here. Fired after successful insertion only.
     var onCompleted: ((DictationCompleted) -> Void)?
@@ -86,17 +87,30 @@ struct DictationCompleted: Equatable, Sendable {
                     throw UtterError.message("No speech was detected. Try again.")
                 }
                 state = .cleaning
-                let prepared = try await cleanup.clean(raw, context: context)
-                let cleaned = postprocess(prepared)
-                guard isCurrent(token) else { return }
-                guard !cleaned.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    throw UtterError.message("The prepared transcript was empty. Try again.")
+                var cleaned = raw
+                var cleanupFailed = false
+                do {
+                    let prepared = try await cleanup.clean(raw, context: context)
+                    guard isCurrent(token) else { return }
+                    guard !prepared.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                        throw UtterError.message("The prepared transcript was empty.")
+                    }
+                    let result = postprocess(prepared)
+                    guard !result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                        throw UtterError.message("The prepared transcript was empty.")
+                    }
+                    cleaned = result
+                } catch {
+                    guard isCurrent(token) else { return }
+                    cleanupFailed = true
                 }
+                guard isCurrent(token) else { return }
                 lastTranscript = cleaned
                 state = .inserting
                 try await inserter.insert(cleaned, into: context)
                 guard isCurrent(token) else { return }
                 state = .idle
+                if cleanupFailed { onCleanupFallback?("Cleanup unavailable · Original transcript pasted") }
                 onCompleted?(.init(raw: raw, cleaned: cleaned, app: context, timestamp: Date()))
             } catch {
                 if isCurrent(token) { fail(error.localizedDescription) }

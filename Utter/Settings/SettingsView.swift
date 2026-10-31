@@ -36,6 +36,7 @@ struct SettingsView: View {
                     if loading { ProgressView().controlSize(.small) }
                 }
             }
+            CleanupSettingsView(settings: settings.cleanup)
             Section("Dictation") {
                 Picker("Hotkey", selection: $settings.hotkey) {
                     ForEach(HotkeyPreset.allCases) { Text($0.title).tag($0) }

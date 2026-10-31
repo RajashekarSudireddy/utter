@@ -26,9 +26,15 @@ import SwiftData
 }
 @MainActor private final class MockCleanup: CleanupEngine {
     var context: DictationContext?
+    var error: Error?
+    var output = "cleaned transcript"
+    var suspended = false
+    var continuation: CheckedContinuation<String, any Error>?
     func clean(_ rawText: String, context: DictationContext) async throws -> String {
         self.context = context
-        return "cleaned transcript"
+        if let error { throw error }
+        if suspended { return try await withCheckedThrowingContinuation { continuation = $0 } }
+        return output
     }
 }
 @MainActor private final class MockInserter: TextInserting {
@@ -107,6 +113,48 @@ import SwiftData
         let reloaded = PersonalDataStore(container: container, settings: settings)
         #expect(reloaded.records.first?.cleanedText == "Final transcript")
         #expect(reloaded.records.first?.rawText == "raw transcript")
+    }
+
+    @Test(arguments: ["failure", "timeout", "empty"]) func cleanupFailurePastesRawAndNotifies(kind: String) async {
+        let cleanup = MockCleanup(), inserter = MockInserter()
+        if kind == "empty" { cleanup.output = "  \n" }
+        else { cleanup.error = kind == "timeout" ? URLError(.timedOut) : UtterError.message("Unavailable") }
+        var notice: String?
+        var completion: DictationCompleted?
+        var postprocessed = false
+        let pipeline = DictationPipeline(recorder: MockRecorder(), transcription: MockTranscription(), cleanup: cleanup,
+                                         inserter: inserter, removeFile: { _ in },
+                                         postprocess: { _ in postprocessed = true; return "dictionary replacement" },
+                                         frontmostApp: { app })
+        pipeline.onCleanupFallback = { notice = $0 }
+        pipeline.onCompleted = { completion = $0 }
+        pipeline.start(); pipeline.stop()
+        await settle { completion != nil }
+        #expect(inserter.texts == ["raw transcript"])
+        #expect(pipeline.lastTranscript == "raw transcript")
+        #expect(completion?.raw == "raw transcript")
+        #expect(completion?.cleaned == "raw transcript")
+        #expect(!postprocessed)
+        #expect(notice?.contains("Original transcript pasted") == true)
+        #expect(pipeline.state == .idle)
+    }
+
+    @Test func cancellationDuringCleanupNeverPastesRawOrNotifies() async {
+        let cleanup = MockCleanup(), inserter = MockInserter()
+        cleanup.suspended = true
+        var removed = false
+        var notified = false
+        let pipeline = DictationPipeline(recorder: MockRecorder(), transcription: MockTranscription(), cleanup: cleanup,
+                                         inserter: inserter, removeFile: { _ in removed = true }, frontmostApp: { app })
+        pipeline.onCleanupFallback = { _ in notified = true }
+        pipeline.start(); pipeline.stop()
+        await settle { cleanup.continuation != nil }
+        pipeline.cancel()
+        cleanup.continuation?.resume(throwing: URLError(.cancelled))
+        await settle { removed }
+        #expect(inserter.texts.isEmpty)
+        #expect(!notified)
+        #expect(pipeline.state == .idle)
     }
 
     @Test func cancellationIgnoresLateNetworkResponseAndDeletesAudio() async {

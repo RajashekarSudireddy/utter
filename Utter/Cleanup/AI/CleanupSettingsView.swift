@@ -1,0 +1,113 @@
+import AppKit
+import SwiftUI
+
+struct CleanupSettingsView: View {
+    @Bindable var settings: CleanupSettings
+    @State private var models: [CleanupChatModel] = []
+    @State private var loading = false
+    @State private var message = ""
+    @State private var availability = AppleFoundationModelsCleanupEngine.unavailableReason()
+    @State private var runningApps: [NSRunningApplication] = []
+    @State private var selectedApp = ""
+
+    var body: some View {
+        Section("AI cleanup") {
+            Picker("Engine", selection: $settings.engine) {
+                ForEach(CleanupSelection.allCases) { Text($0.title).tag($0) }
+            }
+            if settings.engine == .openRouter {
+                Picker("Cleanup model", selection: $settings.model) {
+                    if !models.contains(where: { $0.id == settings.model }) {
+                        Text(settings.model).tag(settings.model)
+                    }
+                    ForEach(models) { Text($0.name).tag($0.id) }
+                }
+                TextField("Model ID", text: $settings.model)
+                    .help("Choose a model above or enter any OpenRouter chat model ID.")
+                HStack {
+                    Button("Refresh Cleanup Models") { Task { await loadModels() } }.disabled(loading)
+                    if loading { ProgressView().controlSize(.small) }
+                }
+                Text("Transcripts are sent to OpenRouter for cleanup using your saved API key.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if settings.engine == .onDevice {
+                Text(availability ?? "Available · Cleanup runs on this Mac. Transcription still uses OpenRouter.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Text(settings.engine == .off
+                 ? "Pastes the transcript unchanged. Choose an engine to enable cleanup and app tones."
+                 : "Removes fillers, fixes punctuation, and applies app tone. If cleanup fails, Utter pastes the original transcript.")
+                .font(.caption).foregroundStyle(.secondary)
+            if !message.isEmpty {
+                Text(message).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+        }
+        Section("App tone overrides") {
+            Text("Messaging apps use Casual, email uses Formal, and developer tools use Code. Other apps use Neutral.")
+                .font(.caption).foregroundStyle(.secondary)
+            ForEach(settings.toneOverrides.keys.sorted(), id: \.self) { bundleID in
+                HStack {
+                    VStack(alignment: .leading) {
+                        if let name = runningApps.first(where: { $0.bundleIdentifier == bundleID })?.localizedName {
+                            Text(name)
+                            Text(bundleID).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                        } else {
+                            Text(bundleID).textSelection(.enabled)
+                        }
+                    }
+                    Spacer()
+                    Picker("Tone for \(bundleID)", selection: Binding(
+                        get: { settings.toneOverrides[bundleID] ?? .neutral },
+                        set: { settings.toneOverrides[bundleID] = $0 }
+                    )) {
+                        ForEach(TonePreset.allCases) { Text($0.title).tag($0) }
+                    }
+                    .labelsHidden().frame(width: 100)
+                    Button { settings.toneOverrides.removeValue(forKey: bundleID) } label: {
+                        Image(systemName: "minus.circle")
+                    }
+                    .buttonStyle(.borderless).accessibilityLabel("Remove tone override for \(bundleID)")
+                }
+            }
+            Picker("Running app", selection: $selectedApp) {
+                Text("Choose an app…").tag("")
+                ForEach(runningApps, id: \.bundleIdentifier) { app in
+                    if let id = app.bundleIdentifier {
+                        Text(app.localizedName ?? id).tag(id)
+                    }
+                }
+            }
+            HStack {
+                Button("Add Override") {
+                    settings.toneOverrides[selectedApp] = .resolve(bundleID: selectedApp, overrides: settings.toneOverrides)
+                }.disabled(selectedApp.isEmpty)
+                Button("Refresh Apps") { refreshApps() }
+            }
+        }
+        .onAppear { refreshApps() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            availability = AppleFoundationModelsCleanupEngine.unavailableReason()
+            refreshApps()
+        }
+        .task(id: settings.engine) {
+            availability = AppleFoundationModelsCleanupEngine.unavailableReason()
+            if settings.engine == .openRouter && models.isEmpty { await loadModels() }
+        }
+    }
+
+    private func refreshApps() {
+        var seen: Set<String> = []
+        runningApps = NSWorkspace.shared.runningApplications.filter {
+            guard $0.activationPolicy == .regular, let id = $0.bundleIdentifier else { return false }
+            return seen.insert(id).inserted
+        }.sorted { ($0.localizedName ?? "") < ($1.localizedName ?? "") }
+        if !runningApps.contains(where: { $0.bundleIdentifier == selectedApp }) { selectedApp = "" }
+    }
+    private func loadModels() async {
+        loading = true
+        defer { loading = false }
+        do { models = try await OpenRouterCleanupEngine.models(); message = "" }
+        catch { message = "Could not refresh cleanup models. Enter a model ID or try again." }
+    }
+}
