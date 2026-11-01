@@ -5,7 +5,7 @@ Bug reports, documentation improvements, and focused pull requests are welcome. 
 ## Prerequisites
 
 - Apple Silicon Mac running macOS 26+.
-- Xcode **26+** with the **macOS 26 SDK or later** (Xcode 26.6 verified in CI), with its command-line tools selected in Xcode → Settings → Locations.
+- **Xcode 26 or later (with the macOS 26 SDK)**, with its command-line tools selected in Xcode → Settings → Locations. Tested on **Xcode 26.6 in CI** and **Xcode 27.1 locally**.
 - [Homebrew](https://brew.sh/) and [XcodeGen](https://github.com/yonaskolb/XcodeGen):
 
 ```sh
