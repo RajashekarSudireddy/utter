@@ -20,7 +20,8 @@ import SwiftUI
         let session = URLSession.shared
         speechAssets = SpeechAssetSettings(provider: appleSpeech)
         transcription = SelectedTranscriptionEngine(settings: settings, apple: appleSpeech,
-            cloud: OpenRouterTranscriptionEngine(settings: settings, apiKeyStore: apiKeyStore, session: session))
+            cloud: ChunkedCloudTranscriptionEngine(settings: settings,
+                transport: OpenRouterTranscriptionEngine(settings: settings, apiKeyStore: apiKeyStore, session: session)))
         pipeline = DictationPipeline(recorder: recorder,
                                      transcription: transcription,
                                      cleanup: SelectedCleanupEngine(settings: settings.cleanup, apiKeyStore: apiKeyStore, session: session), inserter: TextInserter(),
