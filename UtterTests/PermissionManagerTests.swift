@@ -27,8 +27,8 @@ import Testing
         permissions.onRefresh = { true }
         permissions.refresh()
         #expect(!permissions.needsRelaunch)
-        permissions.relaunch()
-        #expect(system.relaunches == 1)
+        permissions.relaunch(setupStep: .permissions)
+        #expect(system.relaunchStep == .permissions)
     }
 }
 
@@ -39,11 +39,11 @@ import Testing
     var inputRequests = 0
     var accessibilityRequests = 0
     var urls: [URL] = []
-    var relaunches = 0
+    var relaunchStep: OnboardingState.Step?
     func accessibilityGranted() -> Bool { accessibilityIsGranted }
     func inputMonitoringGranted() -> Bool { inputGranted }
     func requestAccessibility() { accessibilityRequests += 1; if grantOnRequest { accessibilityIsGranted = true } }
     func requestInputMonitoring() { inputRequests += 1; if grantOnRequest { inputGranted = true } }
     func open(_ url: URL) { urls.append(url) }
-    func relaunch() { relaunches += 1 }
+    func relaunch(setupStep: OnboardingState.Step) { relaunchStep = setupStep }
 }

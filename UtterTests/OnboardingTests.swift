@@ -56,6 +56,22 @@ import Testing
         #expect(completed.step == .permissions)
     }
 
+    @Test func relaunchReopensStepAfterCompletedOnboarding() async throws {
+        let name = "utter-relaunch-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let onboarding = OnboardingState(defaults: defaults)
+        onboarding.complete()
+        let presenter = TestSetupPresenter()
+        let model = AppModel(setupPresenter: presenter, initialOnboarding: onboarding)
+        model.presentInitialSetup(arguments: [OnboardingState.relaunchArgument(for: .permissions)], permissionsReady: true)
+        #expect(presenter.shows == 1)
+        #expect(onboarding.step == .permissions)
+        await model.shutdown()
+        #expect(OnboardingState.relaunchStep(arguments: ["--utter-setup-step=999"]) == nil)
+        #expect(OnboardingState.relaunchStep(arguments: []) == nil)
+    }
+
     @Test func permissionRefreshDoesNotPresentOrReplaceSetup() {
         let presenter = TestSetupPresenter()
         let model = AppModel(setupPresenter: presenter)

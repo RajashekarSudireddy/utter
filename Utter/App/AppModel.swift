@@ -5,7 +5,7 @@ import SwiftUI
 
 @MainActor @Observable final class AppModel {
     let settings = AppSettings()
-    let onboarding = OnboardingState()
+    let onboarding: OnboardingState
     let permissions = PermissionManager()
     let apiKeyStore = APIKeyStore()
     let hotkey = HotkeyMonitor()
@@ -22,7 +22,8 @@ import SwiftUI
     private var aboutWindow: NSWindow?
     private var aboutCloseObserver: NSObjectProtocol?
 
-    init(setupPresenter: (any SetupWindowPresenting)? = nil) {
+    init(setupPresenter: (any SetupWindowPresenting)? = nil, initialOnboarding: OnboardingState? = nil) {
+        self.onboarding = initialOnboarding ?? OnboardingState()
         self.setupPresenter = setupPresenter ?? SetupWindowPresenter(policy: windowPolicy)
         let session = URLSession.shared
         speechAssets = SpeechAssetSettings(provider: appleSpeech)
@@ -87,11 +88,15 @@ import SwiftUI
             return hotkey.start()
         }
     }
-    func start() {
+    func start(arguments: [String] = ProcessInfo.processInfo.arguments) {
         do { try personalData.prune() } catch { personalData.errorMessage = error.localizedDescription }
         permissions.start()
-        if !onboarding.hasCompletedOnboarding { showSetup() }
-        else if !permissions.ready { showSetup(at: .permissions) }
+        presentInitialSetup(arguments: arguments, permissionsReady: permissions.ready)
+    }
+    func presentInitialSetup(arguments: [String], permissionsReady: Bool) {
+        if let step = OnboardingState.relaunchStep(arguments: arguments) { showSetup(at: step) }
+        else if !onboarding.hasCompletedOnboarding { showSetup() }
+        else if !permissionsReady { showSetup(at: .permissions) }
     }
     func hotkeyChanged() { pipeline.cancel(); hotkey.preset = settings.hotkey }
     func showSetup(at step: OnboardingState.Step? = nil) {

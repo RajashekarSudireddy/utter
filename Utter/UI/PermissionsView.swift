@@ -2,6 +2,7 @@ import SwiftUI
 
 struct PermissionsView: View {
     let permissions: PermissionManager
+    let relaunch: () -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             Text("Allow these permissions to dictate into the app you’re using. Status updates automatically.")
@@ -28,7 +29,7 @@ struct PermissionsView: View {
             if permissions.needsRelaunch {
                 HStack {
                     Text("Quit and reopen Utter").foregroundStyle(.orange)
-                    Button("Quit and reopen Utter", action: permissions.relaunch)
+                    Button("Quit and reopen Utter", action: relaunch)
                 }
             }
         }

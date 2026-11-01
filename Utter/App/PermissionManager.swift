@@ -47,7 +47,7 @@ import Observation
             system.open(url)
         }
     }
-    func relaunch() { system.relaunch() }
+    func relaunch(setupStep: OnboardingState.Step) { system.relaunch(setupStep: setupStep) }
 }
 
 @MainActor protocol PermissionSystem {
@@ -56,7 +56,7 @@ import Observation
     func requestAccessibility()
     func requestInputMonitoring()
     func open(_ url: URL)
-    func relaunch()
+    func relaunch(setupStep: OnboardingState.Step)
 }
 
 @MainActor private struct AppKitPermissionSystem: PermissionSystem {
@@ -68,9 +68,10 @@ import Observation
     }
     func requestInputMonitoring() { _ = CGRequestListenEventAccess() }
     func open(_ url: URL) { NSWorkspace.shared.open(url) }
-    func relaunch() {
+    func relaunch(setupStep: OnboardingState.Step) {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.createsNewApplicationInstance = true
+        configuration.arguments = [OnboardingState.relaunchArgument(for: setupStep)]
         NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { app, _ in
             guard app != nil else { return }
             DispatchQueue.main.async { NSApp.terminate(nil) }
