@@ -56,6 +56,25 @@ import Testing
         #expect(completed.step == .permissions)
     }
 
+    @Test func relaunchReopensStepAfterCompletedOnboarding() async throws {
+        let name = "utter-relaunch-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let onboarding = OnboardingState(defaults: defaults)
+        onboarding.complete()
+        OnboardingState.saveRelaunchStep(.permissions, defaults: defaults)
+        let restored = OnboardingState(defaults: try #require(UserDefaults(suiteName: name)))
+        let presenter = TestSetupPresenter()
+        let model = AppModel(setupPresenter: presenter, initialOnboarding: restored)
+        model.presentInitialSetup(permissionsReady: true)
+        #expect(presenter.shows == 1)
+        #expect(restored.step == .permissions)
+        model.presentInitialSetup(permissionsReady: true)
+        #expect(presenter.shows == 1)
+        #expect(restored.consumeRelaunchStep() == nil)
+        await model.shutdown()
+    }
+
     @Test func permissionRefreshDoesNotPresentOrReplaceSetup() {
         let presenter = TestSetupPresenter()
         let model = AppModel(setupPresenter: presenter)
@@ -78,7 +97,7 @@ import Testing
         let presenter = TestSetupPresenter()
         let model = AppModel(setupPresenter: presenter)
         model.permissions.onMicrophoneRequestCompleted?()
-        #expect(presenter.conditionalRestores == 1)
+        #expect(presenter.permissionRestores == 1)
         await model.shutdown()
     }
 
@@ -97,6 +116,33 @@ import Testing
         #expect(focus.recoveries == 0)
         SetupWindowPresenter.recoverIfNeeded(window: window, isOpen: true, focus: focus)
         #expect(focus.recoveries == 1)
+    }
+
+    @Test func permissionRecoveryDoesNotActivateInactiveApp() {
+        let policy = WindowActivationCoordinator(policy: TestActivationPolicy())
+        let focus = TestSetupWindowFocus()
+        let presenter = SetupWindowPresenter(policy: policy, focus: focus)
+        let model = AppModel(setupPresenter: presenter)
+        presenter.show(model: model)
+        // Simulate the OS ordering out the still-open window after a prompt.
+        NSApp.windows.first { $0.title == "Utter Setup" }?.orderOut(nil)
+        presenter.restoreAfterPermission()
+        #expect(focus.frontRegardless == 1)
+        #expect(focus.recoveries == 0)
+        NSApp.windows.first { $0.title == "Utter Setup" }?.close()
+    }
+
+    @Test func activationPolicyTracksAllOpenWindows() {
+        let policy = TestActivationPolicy()
+        let coordinator = WindowActivationCoordinator(policy: policy)
+        coordinator.open("setup")
+        coordinator.open("history")
+        coordinator.open("setup")
+        coordinator.close("setup")
+        #expect(policy.values == [true])
+        coordinator.close("history")
+        coordinator.close("history")
+        #expect(policy.values == [true, false])
     }
 
     @Test(arguments: [false, true]) func freshDefaultsNeedNoKey(appleIntelligenceAvailable: Bool) throws {
@@ -143,14 +189,23 @@ import Testing
 @MainActor private final class TestSetupPresenter: SetupWindowPresenting {
     var shows = 0
     var conditionalRestores = 0
+    var permissionRestores = 0
     func show(model: AppModel) { shows += 1 }
     func restoreIfNeeded() { conditionalRestores += 1 }
+    func restoreAfterPermission() { permissionRestores += 1 }
 }
 
 @MainActor private final class TestSetupWindowFocus: SetupWindowFocus {
     var isActive = false
     var hasOtherWindow = false
     var recoveries = 0
+    var frontRegardless = 0
     func hasOtherVisibleWindow(than window: NSWindow) -> Bool { hasOtherWindow }
     func recover(_ window: NSWindow) { recoveries += 1 }
+    func orderFrontRegardless(_ window: NSWindow) { frontRegardless += 1 }
+}
+
+@MainActor private final class TestActivationPolicy: ActivationPolicySetting {
+    var values: [Bool] = []
+    func setRegular(_ regular: Bool) { values.append(regular) }
 }

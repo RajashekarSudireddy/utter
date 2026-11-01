@@ -26,11 +26,15 @@ import SwiftUI
         }
         Window("Utter History", id: "history") {
             HistoryView(store: model.personalData)
+                .onAppear { model.windowPolicy.open("history") }
+                .onDisappear { model.windowPolicy.close("history") }
         }.defaultSize(width: 1100, height: 650)
             .defaultLaunchBehavior(.suppressed)
         Settings {
             SettingsView(settings: model.settings, apiKeyStore: model.apiKeyStore, speechAssets: model.speechAssets, onHotkeyChange: model.hotkeyChanged)
                 .environment(model.personalData)
+                .onAppear { model.windowPolicy.open("settings") }
+                .onDisappear { model.windowPolicy.close("settings") }
         }
     }
 }

@@ -54,7 +54,7 @@ struct SetupView: View {
             Text("Utter is a free, unsigned app. macOS may require System Settings → Privacy & Security → Open Anyway on first launch. After updates, re-grant Accessibility and Input Monitoring in the next step.")
                 .font(.callout).foregroundStyle(.secondary)
         case .permissions:
-            PermissionsView(permissions: model.permissions)
+            PermissionsView(permissions: model.permissions, relaunch: { model.permissions.relaunch(setupStep: flow.step) })
         case .transcription:
             transcriptionPicker
             if model.settings.sttEngine == .onDevice {

@@ -28,6 +28,20 @@ import Observation
             step = Step(rawValue: value) ?? .welcome
         }
     }
+    private static let relaunchKey = "setup.reopenAfterRelaunch"
+    static func saveRelaunchStep(_ step: Step, defaults: UserDefaults = .standard) {
+        defaults.set(step.rawValue, forKey: relaunchKey)
+        defaults.synchronize()
+    }
+    static func clearRelaunchStep(defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: relaunchKey)
+        defaults.synchronize()
+    }
+    func consumeRelaunchStep() -> Step? {
+        let value = defaults.object(forKey: Self.relaunchKey) as? Int
+        Self.clearRelaunchStep(defaults: defaults)
+        return value.flatMap(Step.init(rawValue:))
+    }
     func next() { step = Step(rawValue: step.rawValue + 1) ?? .tryIt }
     func back() { step = Step(rawValue: step.rawValue - 1) ?? .welcome }
     func reopen(at requestedStep: Step? = nil, permissionsReady: Bool = true) {

@@ -5,7 +5,7 @@ import SwiftUI
 
 @MainActor @Observable final class AppModel {
     let settings = AppSettings()
-    let onboarding = OnboardingState()
+    let onboarding: OnboardingState
     let permissions = PermissionManager()
     let apiKeyStore = APIKeyStore()
     let hotkey = HotkeyMonitor()
@@ -16,12 +16,15 @@ import SwiftUI
     let transcription: SelectedTranscriptionEngine
     let personalData = PersonalDataStore()
     let pipeline: DictationPipeline
+    let windowPolicy = WindowActivationCoordinator()
     private let setupPresenter: any SetupWindowPresenting
     private var activeObserver: NSObjectProtocol?
     private var aboutWindow: NSWindow?
+    private var aboutCloseObserver: NSObjectProtocol?
 
-    init(setupPresenter: (any SetupWindowPresenting)? = nil) {
-        self.setupPresenter = setupPresenter ?? SetupWindowPresenter()
+    init(setupPresenter: (any SetupWindowPresenting)? = nil, initialOnboarding: OnboardingState? = nil) {
+        self.onboarding = initialOnboarding ?? OnboardingState()
+        self.setupPresenter = setupPresenter ?? SetupWindowPresenter(policy: windowPolicy)
         let session = URLSession.shared
         speechAssets = SpeechAssetSettings(provider: appleSpeech)
         transcription = SelectedTranscriptionEngine(settings: settings, apple: appleSpeech,
@@ -68,7 +71,7 @@ import SwiftUI
         transcription.onNotice = { [weak self] in self?.overlay.model.transcriptionNotice = $0 }
         overlay.model.dismiss = { [weak self] in self?.pipeline.dismissError() }
         recorder.onLevel = { [weak self] in self?.overlay.model.level = $0 }
-        permissions.onMicrophoneRequestCompleted = { [weak self] in self?.setupPresenter.restoreIfNeeded() }
+        permissions.onMicrophoneRequestCompleted = { [weak self] in self?.setupPresenter.restoreAfterPermission() }
         activeObserver = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.permissions.refresh()
@@ -88,8 +91,12 @@ import SwiftUI
     func start() {
         do { try personalData.prune() } catch { personalData.errorMessage = error.localizedDescription }
         permissions.start()
-        if !onboarding.hasCompletedOnboarding { showSetup() }
-        else if !permissions.ready { showSetup(at: .permissions) }
+        presentInitialSetup(permissionsReady: permissions.ready)
+    }
+    func presentInitialSetup(permissionsReady: Bool) {
+        if let step = onboarding.consumeRelaunchStep() { showSetup(at: step) }
+        else if !onboarding.hasCompletedOnboarding { showSetup() }
+        else if !permissionsReady { showSetup(at: .permissions) }
     }
     func hotkeyChanged() { pipeline.cancel(); hotkey.preset = settings.hotkey }
     func showSetup(at step: OnboardingState.Step? = nil) {
@@ -104,13 +111,18 @@ import SwiftUI
             window.isReleasedWhenClosed = false
             window.contentView = NSHostingView(rootView: AboutView())
             window.center(); aboutWindow = window
+            aboutCloseObserver = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.windowPolicy.close("about") }
+            }
         }
+        windowPolicy.open("about")
         NSApp.activate()
         aboutWindow?.makeKeyAndOrderFront(nil)
     }
     func quit() { NSApp.terminate(nil) }
     func shutdown() async {
         if let activeObserver { NotificationCenter.default.removeObserver(activeObserver) }
+        if let aboutCloseObserver { NotificationCenter.default.removeObserver(aboutCloseObserver) }
         permissions.onMicrophoneRequestCompleted = nil
         permissions.onRefresh = nil
         permissions.stop()
@@ -122,20 +134,23 @@ import SwiftUI
 @MainActor protocol SetupWindowPresenting: AnyObject {
     func show(model: AppModel)
     func restoreIfNeeded()
+    func restoreAfterPermission()
 }
 
 @MainActor final class SetupWindowPresenter: NSObject, SetupWindowPresenting, NSWindowDelegate {
     private let logger = Logger(subsystem: "com.rajashekar.utter", category: "setup")
     private let focus: any SetupWindowFocus
+    private let policy: WindowActivationCoordinator
     private var window: NSWindow?
     private var isOpen = false
     private var deactivateObserver: NSObjectProtocol?
 
-    init(focus: (any SetupWindowFocus)? = nil) {
+    init(policy: WindowActivationCoordinator, focus: (any SetupWindowFocus)? = nil) {
+        self.policy = policy
         self.focus = focus ?? AppKitSetupWindowFocus()
         super.init()
         deactivateObserver = NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.logger.info("Application deactivated while Setup is open: \(self?.isOpen ?? false)") }
+            MainActor.assumeIsolated { self?.logger.notice("Application deactivated while Setup is open: \(self?.isOpen ?? false)") }
         }
     }
     func show(model: AppModel) {
@@ -145,19 +160,29 @@ import SwiftUI
             window.title = "Utter Setup"
             window.isReleasedWhenClosed = false
             window.hidesOnDeactivate = false
+            window.collectionBehavior.insert(.moveToActiveSpace)
             window.delegate = self
             window.contentView = NSHostingView(rootView: SetupView(model: model, close: { [weak window] in window?.close() }))
             window.center()
             self.window = window
         }
         isOpen = true
-        logger.info("Showing Setup")
+        policy.open("setup")
+        logger.notice("Showing Setup")
         NSApp.activate()
         window?.makeKeyAndOrderFront(nil)
+        logger.notice("Setup presented; visible: \(self.window?.isVisible ?? false), active: \(self.focus.isActive)")
     }
     func restoreIfNeeded() {
         guard let window else { return }
         Self.recoverIfNeeded(window: window, isOpen: isOpen, focus: focus)
+    }
+    func restoreAfterPermission() {
+        guard let window else { return }
+        logger.notice("Microphone request completed; Setup open: \(self.isOpen), visible: \(window.isVisible), active: \(self.focus.isActive)")
+        guard isOpen, !window.isVisible else { return }
+        logger.notice("Restoring ordered-out Setup without activating")
+        focus.orderFrontRegardless(window)
     }
     static func recoverIfNeeded(window: NSWindow, isOpen: Bool, focus: any SetupWindowFocus) {
         guard isOpen, focus.isActive, !window.isVisible, !focus.hasOtherVisibleWindow(than: window) else { return }
@@ -165,7 +190,8 @@ import SwiftUI
     }
     func windowWillClose(_ notification: Notification) {
         isOpen = false
-        logger.info("Setup closed")
+        policy.close("setup")
+        logger.notice("Setup closed")
     }
     deinit {
         if let deactivateObserver { NotificationCenter.default.removeObserver(deactivateObserver) }
@@ -176,6 +202,7 @@ import SwiftUI
     var isActive: Bool { get }
     func hasOtherVisibleWindow(than window: NSWindow) -> Bool
     func recover(_ window: NSWindow)
+    func orderFrontRegardless(_ window: NSWindow)
 }
 
 @MainActor private struct AppKitSetupWindowFocus: SetupWindowFocus {
@@ -184,4 +211,29 @@ import SwiftUI
         NSApp.windows.contains { $0 !== window && $0.isVisible && $0.canBecomeKey }
     }
     func recover(_ window: NSWindow) { window.makeKeyAndOrderFront(nil) }
+    func orderFrontRegardless(_ window: NSWindow) { window.orderFrontRegardless() }
+}
+
+@MainActor protocol ActivationPolicySetting {
+    func setRegular(_ regular: Bool)
+}
+
+@MainActor private struct AppKitActivationPolicy: ActivationPolicySetting {
+    func setRegular(_ regular: Bool) { NSApp.setActivationPolicy(regular ? .regular : .accessory) }
+}
+
+@MainActor final class WindowActivationCoordinator {
+    private let policy: any ActivationPolicySetting
+    private var openWindows: Set<String> = []
+
+    init(policy: (any ActivationPolicySetting)? = nil) { self.policy = policy ?? AppKitActivationPolicy() }
+    func open(_ window: String) {
+        let wasEmpty = openWindows.isEmpty
+        openWindows.insert(window)
+        if wasEmpty && !openWindows.isEmpty { policy.setRegular(true) }
+    }
+    func close(_ window: String) {
+        guard openWindows.remove(window) != nil, openWindows.isEmpty else { return }
+        policy.setRegular(false)
+    }
 }
