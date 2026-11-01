@@ -21,7 +21,6 @@ struct DictionaryView: View {
             HStack {
                 Text("Dictionary").font(.title2).bold()
                 Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
             }
             Text("Add names and vocabulary to help transcription. Set “Write as” to replace a whole word or phrase after cleanup.")
                 .foregroundStyle(.secondary)

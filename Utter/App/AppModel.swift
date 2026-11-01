@@ -3,10 +3,24 @@ import Observation
 import os
 import SwiftUI
 
+struct RelaunchGate {
+    enum Decision { case relaunchNow, deferUntilSafe, manualOnly }
+    let pipelineIdle: Bool
+    let downloading: Bool
+    let setupStep: OnboardingState.Step?
+    let hasUnsavedInput: Bool
+
+    var decision: Decision {
+        guard setupStep == .permissions, !hasUnsavedInput else { return .manualOnly }
+        guard pipelineIdle, !downloading else { return .deferUntilSafe }
+        return .relaunchNow
+    }
+}
+
 @MainActor @Observable final class AppModel {
     let settings = AppSettings()
     let onboarding: OnboardingState
-    let permissions = PermissionManager()
+    let permissions: PermissionManager
     let apiKeyStore = APIKeyStore()
     let hotkey = HotkeyMonitor()
     let overlay = RecordingOverlay()
@@ -18,11 +32,19 @@ import SwiftUI
     let pipeline: DictationPipeline
     let windowPolicy = WindowActivationCoordinator()
     private let setupPresenter: any SetupWindowPresenting
+    private let relaunchUI: any RelaunchUI
+    private(set) var isRelaunching = false
+    private(set) var relaunchShutdownComplete = false
+    private var restoreWindowAfterRelaunchFailure = false
     private var activeObserver: NSObjectProtocol?
-    private var aboutWindow: NSWindow?
-    private var aboutCloseObserver: NSObjectProtocol?
+    var section: MainSection = .home
+    var settingsSection: SettingsSection = .general
+    var showingSetup = false
 
-    init(setupPresenter: (any SetupWindowPresenting)? = nil, initialOnboarding: OnboardingState? = nil) {
+    init(setupPresenter: (any SetupWindowPresenting)? = nil, initialOnboarding: OnboardingState? = nil,
+         permissionManager: PermissionManager? = nil, relaunchUI: (any RelaunchUI)? = nil) {
+        self.permissions = permissionManager ?? PermissionManager()
+        self.relaunchUI = relaunchUI ?? AppKitRelaunchUI()
         self.onboarding = initialOnboarding ?? OnboardingState()
         self.setupPresenter = setupPresenter ?? SetupWindowPresenter(policy: windowPolicy)
         let session = URLSession.shared
@@ -35,9 +57,9 @@ import SwiftUI
                                      transcription: transcription,
                                      cleanup: SelectedCleanupEngine(settings: settings.cleanup, apiKeyStore: apiKeyStore, session: session), inserter: TextInserter(),
                                      postprocess: { [personalData] in personalData.replace($0) },
-                                     cleanupEnabled: { [settings] in settings.cleanup.engine != .off }) { [onboarding] in
+                                     cleanupEnabled: { [settings] in settings.cleanup.engine != .off }) {
             guard let app = NSWorkspace.shared.frontmostApplication,
-                  (app.bundleIdentifier != Bundle.main.bundleIdentifier || (onboarding.step == .tryIt && NSApp.keyWindow?.title == "Utter Setup")) else { return nil }
+                  (app.bundleIdentifier != Bundle.main.bundleIdentifier || NSApp.keyWindow?.identifier?.rawValue == "UtterMainWindow") else { return nil }
             return .init(bundleID: app.bundleIdentifier, appName: app.localizedName ?? "App", processID: app.processIdentifier)
         }
         pipeline.onCompleted = { [weak self] completed in
@@ -71,11 +93,35 @@ import SwiftUI
         transcription.onNotice = { [weak self] in self?.overlay.model.transcriptionNotice = $0 }
         overlay.model.dismiss = { [weak self] in self?.pipeline.dismissError() }
         recorder.onLevel = { [weak self] in self?.overlay.model.level = $0 }
+        permissions.canAutoRelaunch = { [weak self] in
+            guard let self else { return false }
+            guard self.setupPresenter.isOpen else { return false }
+            // Automatic recovery is limited to the permissions step, which has no editable input.
+            return RelaunchGate(pipelineIdle: self.pipeline.state == .idle, downloading: self.speechAssets.downloading,
+                                setupStep: self.showingSetup ? self.onboarding.step : nil,
+                                hasUnsavedInput: false).decision == .relaunchNow
+        }
+        permissions.onAutoRelaunch = { [weak self] in
+            guard let self else { return }
+            if self.showingSetup { self.permissions.relaunch(setupStep: self.onboarding.step) }
+            else { self.permissions.relaunchHome() }
+        }
+        permissions.onWillRelaunch = { [weak self] in self?.prepareForRelaunch() }
+        permissions.onRelaunchOpened = { [weak self] in
+            guard let self else { return }
+            Task {
+                await self.shutdown()
+                self.relaunchShutdownComplete = true
+                self.relaunchUI.terminate()
+            }
+        }
+        permissions.onRelaunchFailed = { [weak self] in self?.recoverFromFailedRelaunch() }
         permissions.onMicrophoneRequestCompleted = { [weak self] in self?.setupPresenter.restoreAfterPermission() }
         activeObserver = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.permissions.refresh()
-                self?.setupPresenter.restoreIfNeeded()
+                guard let self, !self.isRelaunching else { return }
+                self.permissions.refresh()
+                self.setupPresenter.restoreIfNeeded()
             }
         }
         permissions.onRefresh = { [weak self] in
@@ -91,38 +137,78 @@ import SwiftUI
     func start() {
         do { try personalData.prune() } catch { personalData.errorMessage = error.localizedDescription }
         permissions.start()
-        presentInitialSetup(permissionsReady: permissions.ready)
+        presentInitialWindow(permissionsReady: permissions.ready)
     }
-    func presentInitialSetup(permissionsReady: Bool) {
-        if let step = onboarding.consumeRelaunchStep() { showSetup(at: step) }
-        else if !onboarding.hasCompletedOnboarding { showSetup() }
+    func presentInitialWindow(permissionsReady: Bool) {
+        if let destination = onboarding.consumeRelaunchDestination() {
+            switch destination {
+            case .setup(let step): showSetup(at: step)
+            case .home: show(.home)
+            }
+        } else if !onboarding.hasCompletedOnboarding { showSetup() }
         else if !permissionsReady { showSetup(at: .permissions) }
+        else { show(.home) }
+    }
+    func reopenMainWindow() {
+        guard !isRelaunching else { return }
+        if setupPresenter.isOpen {
+            setupPresenter.show(model: self)
+        } else if let destination = onboarding.consumeRelaunchDestination() {
+            switch destination {
+            case .setup(let step): showSetup(at: step)
+            case .home: show(.home)
+            }
+        } else if !onboarding.hasCompletedOnboarding {
+            showSetup()
+        } else {
+            show(.home)
+        }
     }
     func hotkeyChanged() { pipeline.cancel(); hotkey.preset = settings.hotkey }
     func showSetup(at step: OnboardingState.Step? = nil) {
+        guard !isRelaunching else { return }
         onboarding.reopen(at: step, permissionsReady: permissions.ready)
+        showingSetup = true
         setupPresenter.show(model: self)
     }
-    func showAbout() {
-        if aboutWindow == nil {
-            let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 420, height: 360),
-                                  styleMask: [.titled, .closable], backing: .buffered, defer: false)
-            window.title = "About Utter"
-            window.isReleasedWhenClosed = false
-            window.contentView = NSHostingView(rootView: AboutView())
-            window.center(); aboutWindow = window
-            aboutCloseObserver = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.windowPolicy.close("about") }
-            }
-        }
-        windowPolicy.open("about")
-        NSApp.activate()
-        aboutWindow?.makeKeyAndOrderFront(nil)
+    func show(_ section: MainSection, settings: SettingsSection? = nil) {
+        guard !isRelaunching else { return }
+        if !onboarding.hasCompletedOnboarding { showSetup(); return }
+        showingSetup = false
+        self.section = section
+        if let settings { settingsSection = settings }
+        setupPresenter.show(model: self)
     }
-    func quit() { NSApp.terminate(nil) }
+    func finishSetup() { onboarding.complete(); showingSetup = false; section = .home }
+    func showAbout() { show(.about) }
+    func prepareForRelaunch() {
+        guard !isRelaunching else { return }
+        isRelaunching = true
+        restoreWindowAfterRelaunchFailure = setupPresenter.isOpen
+        permissions.stop()
+        hotkey.stop()
+        setupPresenter.suspend()
+        overlay.suspend()
+        relaunchUI.hideWindows()
+    }
+    private func recoverFromFailedRelaunch() {
+        isRelaunching = false
+        overlay.resume()
+        if restoreWindowAfterRelaunchFailure { setupPresenter.show(model: self) }
+        permissions.start()
+    }
+    func quitForManualReopen() {
+        onboarding.saveRelaunchDestination(showingSetup ? .setup(onboarding.step) : .home)
+        quit()
+    }
+    func quit() { relaunchUI.terminate() }
     func shutdown() async {
         if let activeObserver { NotificationCenter.default.removeObserver(activeObserver) }
-        if let aboutCloseObserver { NotificationCenter.default.removeObserver(aboutCloseObserver) }
+        permissions.onWillRelaunch = nil
+        permissions.onRelaunchOpened = nil
+        permissions.onRelaunchFailed = nil
+        permissions.canAutoRelaunch = nil
+        permissions.onAutoRelaunch = nil
         permissions.onMicrophoneRequestCompleted = nil
         permissions.onRefresh = nil
         permissions.stop()
@@ -131,8 +217,23 @@ import SwiftUI
     }
 }
 
+@MainActor protocol RelaunchUI {
+    func hideWindows()
+    func terminate()
+}
+
+@MainActor private struct AppKitRelaunchUI: RelaunchUI {
+    func hideWindows() {
+        NSApp.windows.forEach { $0.orderOut(nil) }
+        NSApp.setActivationPolicy(.accessory)
+    }
+    func terminate() { NSApp.terminate(nil) }
+}
+
 @MainActor protocol SetupWindowPresenting: AnyObject {
+    var isOpen: Bool { get }
     func show(model: AppModel)
+    func suspend()
     func restoreIfNeeded()
     func restoreAfterPermission()
 }
@@ -142,7 +243,7 @@ import SwiftUI
     private let focus: any SetupWindowFocus
     private let policy: WindowActivationCoordinator
     private var window: NSWindow?
-    private var isOpen = false
+    private(set) var isOpen = false
     private var deactivateObserver: NSObjectProtocol?
 
     init(policy: WindowActivationCoordinator, focus: (any SetupWindowFocus)? = nil) {
@@ -155,23 +256,33 @@ import SwiftUI
     }
     func show(model: AppModel) {
         if window == nil {
-            let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 580, height: 640),
-                                  styleMask: [.titled, .closable], backing: .buffered, defer: false)
-            window.title = "Utter Setup"
+            let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 1000, height: 680),
+                                  styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+            window.title = "Utter"
+            window.identifier = NSUserInterfaceItemIdentifier("UtterMainWindow")
+            window.minSize = NSSize(width: 900, height: 600)
+            if !window.setFrameUsingName("UtterMainWindow") { window.center() }
+            window.setFrameAutosaveName("UtterMainWindow")
             window.isReleasedWhenClosed = false
             window.hidesOnDeactivate = false
             window.collectionBehavior.insert(.moveToActiveSpace)
             window.delegate = self
-            window.contentView = NSHostingView(rootView: SetupView(model: model, close: { [weak window] in window?.close() }))
-            window.center()
+            window.contentView = NSHostingView(rootView: MainWindowView(model: model))
             self.window = window
         }
         isOpen = true
-        policy.open("setup")
+        policy.open("main")
         logger.notice("Showing Setup")
-        NSApp.activate()
-        window?.makeKeyAndOrderFront(nil)
+        focus.schedule { [weak self] in
+            guard let self, self.isOpen, let window = self.window else { return }
+            self.focus.activateAndShow(window)
+        }
         logger.notice("Setup presented; visible: \(self.window?.isVisible ?? false), active: \(self.focus.isActive)")
+    }
+    func suspend() {
+        isOpen = false
+        policy.close("main")
+        window?.orderOut(nil)
     }
     func restoreIfNeeded() {
         guard let window else { return }
@@ -190,7 +301,7 @@ import SwiftUI
     }
     func windowWillClose(_ notification: Notification) {
         isOpen = false
-        policy.close("setup")
+        policy.close("main")
         logger.notice("Setup closed")
     }
     deinit {
@@ -200,6 +311,8 @@ import SwiftUI
 
 @MainActor protocol SetupWindowFocus {
     var isActive: Bool { get }
+    func schedule(_ action: @escaping @MainActor () -> Void)
+    func activateAndShow(_ window: NSWindow)
     func hasOtherVisibleWindow(than window: NSWindow) -> Bool
     func recover(_ window: NSWindow)
     func orderFrontRegardless(_ window: NSWindow)
@@ -207,6 +320,12 @@ import SwiftUI
 
 @MainActor private struct AppKitSetupWindowFocus: SetupWindowFocus {
     var isActive: Bool { NSApp.isActive }
+    func schedule(_ action: @escaping @MainActor () -> Void) { DispatchQueue.main.async { action() } }
+    func activateAndShow(_ window: NSWindow) {
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        if !NSApp.isActive { window.orderFrontRegardless() }
+    }
     func hasOtherVisibleWindow(than window: NSWindow) -> Bool {
         NSApp.windows.contains { $0 !== window && $0.isVisible && $0.canBecomeKey }
     }

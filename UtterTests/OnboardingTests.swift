@@ -4,6 +4,67 @@ import Testing
 @testable import Utter
 
 @MainActor struct OnboardingTests {
+    @Test func dockReopenPreservesOpenSectionAndSetup() throws {
+        let name = "utter-dock-open-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let onboarding = OnboardingState(defaults: defaults)
+        onboarding.complete()
+        let presenter = TestSetupPresenter()
+        let model = AppModel(setupPresenter: presenter, initialOnboarding: onboarding)
+        model.show(.dictionary)
+        model.reopenMainWindow()
+        #expect(model.section == .dictionary && !model.showingSetup && presenter.shows == 2)
+        model.showSetup(at: .transcription)
+        onboarding.didDictate = true
+        model.reopenMainWindow()
+        #expect(model.showingSetup && onboarding.step == .transcription && onboarding.didDictate)
+    }
+
+    @Test func dockReopenWithoutWindowUsesOnboardingAndPendingRelaunch() throws {
+        let name = "utter-dock-closed-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let onboarding = OnboardingState(defaults: defaults)
+        onboarding.next()
+        let presenter = TestSetupPresenter()
+        let model = AppModel(setupPresenter: presenter, initialOnboarding: onboarding)
+        model.reopenMainWindow()
+        #expect(model.showingSetup && onboarding.step == .permissions)
+        model.finishSetup()
+        presenter.isOpen = false
+        model.section = .history
+        model.reopenMainWindow()
+        #expect(!model.showingSetup && model.section == .home)
+        presenter.isOpen = false
+        OnboardingState.saveRelaunchStep(.key, defaults: defaults)
+        model.reopenMainWindow()
+        #expect(model.showingSetup && onboarding.step == .key)
+        #expect(onboarding.consumeRelaunchStep() == nil)
+    }
+
+    @Test func navigationAndSetupCompletion() throws {
+        let name = "utter-navigation-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let presenter = TestSetupPresenter()
+        let model = AppModel(setupPresenter: presenter, initialOnboarding: OnboardingState(defaults: defaults))
+        model.show(.history)
+        #expect(model.showingSetup)
+        model.finishSetup()
+        #expect(!model.showingSetup && model.section == .home)
+        for section in MainSection.allCases {
+            model.show(section)
+            #expect(model.section == section && !model.showingSetup)
+        }
+        for page in SettingsSection.allCases {
+            model.show(.settings, settings: page)
+            #expect(model.section == .settings && model.settingsSection == page)
+        }
+        model.showSetup(at: .permissions)
+        #expect(model.showingSetup && model.onboarding.step == .permissions)
+    }
+
     @Test func completionPersistsOnlyWhenFinishedAndSetupCanReopen() throws {
         let name = "utter-onboarding-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: name))
@@ -56,6 +117,24 @@ import Testing
         #expect(completed.step == .permissions)
     }
 
+    @Test func launchAlwaysShowsHomeOrSetup() throws {
+        let name = "utter-launch-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let onboarding = OnboardingState(defaults: defaults)
+        onboarding.next()
+        let presenter = TestSetupPresenter()
+        let model = AppModel(setupPresenter: presenter, initialOnboarding: onboarding)
+        model.presentInitialWindow(permissionsReady: true)
+        #expect(presenter.shows == 1 && model.showingSetup && onboarding.step == .permissions)
+        model.finishSetup()
+        model.section = .history
+        model.presentInitialWindow(permissionsReady: true)
+        #expect(presenter.shows == 2 && !model.showingSetup && model.section == .home)
+        model.presentInitialWindow(permissionsReady: false)
+        #expect(presenter.shows == 3 && model.showingSetup && onboarding.step == .permissions)
+    }
+
     @Test func relaunchReopensStepAfterCompletedOnboarding() async throws {
         let name = "utter-relaunch-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: name))
@@ -66,11 +145,11 @@ import Testing
         let restored = OnboardingState(defaults: try #require(UserDefaults(suiteName: name)))
         let presenter = TestSetupPresenter()
         let model = AppModel(setupPresenter: presenter, initialOnboarding: restored)
-        model.presentInitialSetup(permissionsReady: true)
+        model.presentInitialWindow(permissionsReady: true)
         #expect(presenter.shows == 1)
         #expect(restored.step == .permissions)
-        model.presentInitialSetup(permissionsReady: true)
-        #expect(presenter.shows == 1)
+        model.presentInitialWindow(permissionsReady: true)
+        #expect(presenter.shows == 2 && model.section == .home && !model.showingSetup)
         #expect(restored.consumeRelaunchStep() == nil)
         await model.shutdown()
     }
@@ -125,11 +204,38 @@ import Testing
         let model = AppModel(setupPresenter: presenter)
         presenter.show(model: model)
         // Simulate the OS ordering out the still-open window after a prompt.
-        NSApp.windows.first { $0.title == "Utter Setup" }?.orderOut(nil)
+        NSApp.windows.first { $0.title == "Utter" }?.orderOut(nil)
         presenter.restoreAfterPermission()
         #expect(focus.frontRegardless == 1)
         #expect(focus.recoveries == 0)
-        NSApp.windows.first { $0.title == "Utter Setup" }?.close()
+        NSApp.windows.first { $0.title == "Utter" }?.close()
+    }
+
+    @Test func activationWaitsUntilAfterRegularPolicy() {
+        let policy = TestActivationPolicy()
+        let focus = TestSetupWindowFocus()
+        let presenter = SetupWindowPresenter(policy: WindowActivationCoordinator(policy: policy), focus: focus)
+        let model = AppModel(setupPresenter: presenter)
+        presenter.show(model: model)
+        #expect(policy.values == [true])
+        #expect(focus.activations == 0 && focus.scheduled != nil)
+        focus.scheduled?()
+        #expect(focus.activations == 1)
+        NSApp.windows.first { $0.identifier?.rawValue == "UtterMainWindow" }?.close()
+    }
+
+    @Test func homeRelaunchIntentIsConsumedOnce() throws {
+        let name = "utter-home-relaunch-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let onboarding = OnboardingState(defaults: defaults)
+        onboarding.complete()
+        OnboardingState.saveRelaunchHome(defaults: defaults)
+        let presenter = TestSetupPresenter()
+        let model = AppModel(setupPresenter: presenter, initialOnboarding: onboarding)
+        model.presentInitialWindow(permissionsReady: false)
+        #expect(presenter.shows == 1 && model.section == .home && !model.showingSetup)
+        #expect(onboarding.consumeRelaunchDestination() == nil)
     }
 
     @Test func activationPolicyTracksAllOpenWindows() {
@@ -188,9 +294,11 @@ import Testing
 
 @MainActor private final class TestSetupPresenter: SetupWindowPresenting {
     var shows = 0
+    var isOpen = false
     var conditionalRestores = 0
     var permissionRestores = 0
-    func show(model: AppModel) { shows += 1 }
+    func show(model: AppModel) { shows += 1; isOpen = true }
+    func suspend() { isOpen = false }
     func restoreIfNeeded() { conditionalRestores += 1 }
     func restoreAfterPermission() { permissionRestores += 1 }
 }
@@ -200,6 +308,10 @@ import Testing
     var hasOtherWindow = false
     var recoveries = 0
     var frontRegardless = 0
+    var scheduled: (@MainActor () -> Void)?
+    var activations = 0
+    func schedule(_ action: @escaping @MainActor () -> Void) { scheduled = action }
+    func activateAndShow(_ window: NSWindow) { activations += 1 }
     func hasOtherVisibleWindow(than window: NSWindow) -> Bool { hasOtherWindow }
     func recover(_ window: NSWindow) { recoveries += 1 }
     func orderFrontRegardless(_ window: NSWindow) { frontRegardless += 1 }

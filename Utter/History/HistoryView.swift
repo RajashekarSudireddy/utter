@@ -85,7 +85,7 @@ struct HistoryView: View {
                 Text(error).foregroundStyle(.red).textSelection(.enabled).padding()
             }
         }
-        .frame(minWidth: 900, minHeight: 500)
+        .frame(minWidth: 650, minHeight: 500)
         .onAppear { NSApp.activate() }
     }
     private func textPanel(_ title: String, text: String) -> some View {

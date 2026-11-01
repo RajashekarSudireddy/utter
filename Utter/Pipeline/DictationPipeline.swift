@@ -36,6 +36,7 @@ struct DictationCompleted: Equatable, Sendable {
     let timestamp: Date
     var cleanupStatus: CleanupStatus = .ok
     var latency: DictationLatency? = nil
+    var durationSeconds: Double? = nil
 }
 
 @MainActor @Observable final class DictationPipeline {
@@ -69,6 +70,7 @@ struct DictationCompleted: Equatable, Sendable {
     private let now: () -> TimeInterval
     private let cleanupEnabled: () -> Bool
     private static let latencyLogger = Logger(subsystem: "com.rajashekar.utter", category: "latency")
+    private var recordingStartedAt: TimeInterval?
     private var context: DictationContext?
     private var work: [UUID: Task<Void, Never>] = [:]
     private var limit: Task<Void, Never>?
@@ -95,7 +97,7 @@ struct DictationCompleted: Equatable, Sendable {
         do {
             recorder.onBuffer = transcription.beginRecording(hints: hints)
             try recorder.start()
-            generation = UUID(); context = app; state = .recording
+            generation = UUID(); context = app; recordingStartedAt = ProcessInfo.processInfo.systemUptime; state = .recording
             transcription.prewarm()
             limit = Task { [weak self, maxDuration] in
                 do { try await Task.sleep(for: maxDuration) } catch { return }
@@ -108,6 +110,8 @@ struct DictationCompleted: Equatable, Sendable {
         guard state == .recording, let context else { return }
         limit?.cancel(); limit = nil
         let releasedAt = now()
+        let duration = recordingStartedAt.map { max(0, ProcessInfo.processInfo.systemUptime - $0) }
+        recordingStartedAt = nil
         let url: URL
         do { url = try recorder.stop(); recorder.onBuffer = nil }
         catch { recorder.onBuffer = nil; transcription.cancelRecording(); fail(error.localizedDescription); return }
@@ -168,7 +172,7 @@ struct DictationCompleted: Equatable, Sendable {
                                                total: (pastedAt ?? now()) - releasedAt)
                 Self.latencyLogger.info("\(latency.label, privacy: .public) · cleanup \(cleanupStatus.rawValue, privacy: .public)")
                 onCompleted?(.init(raw: raw, cleaned: cleaned, app: context, timestamp: Date(),
-                                   cleanupStatus: cleanupStatus, latency: latency))
+                                   cleanupStatus: cleanupStatus, latency: latency, durationSeconds: duration))
             } catch {
                 if isCurrent(token) { fail(error.localizedDescription) }
             }
@@ -179,7 +183,7 @@ struct DictationCompleted: Equatable, Sendable {
         generation = UUID()
         limit?.cancel(); limit = nil
         for task in work.values { task.cancel() }
-        recorder.cancel(); recorder.onBuffer = nil; transcription.cancelRecording(); context = nil; state = .idle
+        recorder.cancel(); recorder.onBuffer = nil; transcription.cancelRecording(); context = nil; recordingStartedAt = nil; state = .idle
     }
     /// Normal termination must wait for audio deletion and any in-flight paste restoration.
     func shutdown() async {

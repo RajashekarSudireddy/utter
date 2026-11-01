@@ -1,7 +1,6 @@
 import SwiftUI
 
 @main struct UtterApp: App {
-    @Environment(\.openWindow) private var openWindow
     @NSApplicationDelegateAdaptor(UtterAppDelegate.self) private var delegate
     private var model: AppModel { delegate.model }
     var body: some Scene {
@@ -17,24 +16,18 @@ import SwiftUI
             }
             if model.pipeline.state != .idle { Button("Cancel Dictation") { model.pipeline.cancel() } }
             Divider()
-            Button("History…") { openWindow(id: "history"); NSApp.activate() }
-            SettingsLink { Text("Settings…") }.keyboardShortcut(",")
+            Button("Open Utter") { model.show(.home) }.keyboardShortcut("o")
+            Button("History…") { model.show(.history) }
+            Button("Settings…") { model.show(.settings) }.keyboardShortcut(",")
             Button("Setup…") { model.showSetup() }
             Divider()
             Button("About Utter") { model.showAbout() }
             Button("Quit Utter") { model.quit() }.keyboardShortcut("q")
         }
-        Window("Utter History", id: "history") {
-            HistoryView(store: model.personalData)
-                .onAppear { model.windowPolicy.open("history") }
-                .onDisappear { model.windowPolicy.close("history") }
-        }.defaultSize(width: 1100, height: 650)
-            .defaultLaunchBehavior(.suppressed)
-        Settings {
-            SettingsView(settings: model.settings, apiKeyStore: model.apiKeyStore, speechAssets: model.speechAssets, onHotkeyChange: model.hotkeyChanged)
-                .environment(model.personalData)
-                .onAppear { model.windowPolicy.open("settings") }
-                .onDisappear { model.windowPolicy.close("settings") }
+        .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button("Settings…") { model.show(.settings) }.keyboardShortcut(",")
+            }
         }
     }
 }
@@ -47,8 +40,23 @@ import SwiftUI
         guard NSClassFromString("XCTestCase") == nil,
               ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
         model.start()
+        #if DEBUG
+        if CommandLine.arguments.contains("--utter-debug-relaunch") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                self?.model.permissions.relaunch(setupStep: .permissions)
+            }
+        }
+        #endif
+    }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        model.reopenMainWindow()
+        return true
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if model.isRelaunching {
+            model.prepareForRelaunch()
+            if model.relaunchShutdownComplete { return .terminateNow }
+        }
         if termination == nil {
             termination = Task {
                 await model.shutdown()

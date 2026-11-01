@@ -21,6 +21,7 @@ private final class OverlayPanel: NSPanel {
     let model = OverlayModel()
     private let panel: NSPanel
     private var noticeTask: Task<Void, Never>?
+    private var suspended = false
     init() {
         panel = OverlayPanel(contentRect: .init(x: 0, y: 0, width: 460, height: 150),
                              styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -32,6 +33,7 @@ private final class OverlayPanel: NSPanel {
         panel.contentView = NSHostingView(rootView: OverlayView(model: model))
     }
     func show(_ state: DictationPipeline.State) {
+        guard !suspended else { return }
         noticeTask?.cancel(); noticeTask = nil
         model.notice = nil
         model.state = state
@@ -40,6 +42,7 @@ private final class OverlayPanel: NSPanel {
         presentPanel()
     }
     func showNotice(_ message: String, duration: Duration? = nil) {
+        guard !suspended else { return }
         noticeTask?.cancel()
         model.notice = message
         presentPanel()
@@ -49,6 +52,12 @@ private final class OverlayPanel: NSPanel {
             self?.panel.orderOut(nil)
         }
     }
+    func suspend() {
+        suspended = true
+        noticeTask?.cancel(); noticeTask = nil
+        panel.orderOut(nil)
+    }
+    func resume() { suspended = false }
     private func presentPanel() {
         let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main
         if let frame = screen?.visibleFrame {

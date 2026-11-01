@@ -2,6 +2,17 @@
 
 All notable changes to Utter are documented here, following [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.0] - Unreleased
+
+### Added
+
+- Unified sidebar window for setup, Home, History, Dictionary, Settings, and About.
+- Home readiness checks, dictation trial, and history-based usage estimates.
+
+### Changed
+
+- The main window opens on every launch, including at login. The Dock icon appears while it is open; closing it keeps Utter running in the menu bar.
+
 ## [0.1.0] - Unreleased
 
 ### Added
