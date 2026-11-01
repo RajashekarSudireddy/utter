@@ -231,7 +231,7 @@ struct HomeView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(alignment: .top, spacing: 12) {
                             stat("\(stats.todayWords)", "Words today")
-                            stat("\(stats.weekWords)", "Words this week")
+                            stat("\(stats.weekWords)", "Words in 7 days")
                             stat("\(stats.count)", "Dictations")
                             stat("\(Int(stats.timeSaved / 60))", "Time saved (min)")
                         }
