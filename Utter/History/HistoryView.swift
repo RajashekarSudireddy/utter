@@ -90,7 +90,7 @@ struct HistoryView: View {
     }
     private func textPanel(_ title: String, text: String) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(title).font(.headline)
+            Text(title).font(.headline).foregroundStyle(.secondary)
             ScrollView { Text(text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
         }.padding(12).frame(minWidth: 230, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }

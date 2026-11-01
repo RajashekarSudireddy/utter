@@ -20,6 +20,30 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     var id: Self { self }
 }
 
+enum SidebarItem: Hashable {
+    case home, history, dictionary, settings(SettingsSection), about
+
+    init(section: MainSection, settings: SettingsSection = .general) {
+        switch section {
+        case .home: self = .home
+        case .history: self = .history
+        case .dictionary: self = .dictionary
+        case .settings: self = .settings(settings)
+        case .about: self = .about
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .home: "Home"
+        case .history: "History"
+        case .dictionary: "Dictionary"
+        case .settings(let page): "Settings — \(page.rawValue)"
+        case .about: "About"
+        }
+    }
+}
+
 struct MainWindowView: View {
     @Bindable var model: AppModel
     var body: some View {
@@ -29,36 +53,31 @@ struct MainWindowView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 NavigationSplitView {
-                    List(selection: $model.section) {
-                        ForEach(MainSection.allCases.filter { $0 != .about }) { section in
-                            Label(section.rawValue, systemImage: section.icon).tag(section)
-                        }
-                        if model.section == .settings {
+                    List(selection: $model.sidebarItem) {
+                        Label("Home", systemImage: "house").tag(SidebarItem.home)
+                        Label("History", systemImage: "clock").tag(SidebarItem.history)
+                        Label("Dictionary", systemImage: "character.book.closed").tag(SidebarItem.dictionary)
+                        Section("Settings") {
                             ForEach(SettingsSection.allCases) { page in
-                                Button(page.rawValue) { model.settingsSection = page }
-                                    .buttonStyle(.plain).padding(.leading, 24)
-                                    .fontWeight(model.settingsSection == page ? .semibold : .regular)
+                                Text(page.rawValue).tag(SidebarItem.settings(page))
                             }
                         }
-                    }
-                    .safeAreaInset(edge: .bottom) {
-                        Button { model.section = .about } label: { Label("About", systemImage: "info.circle").frame(maxWidth: .infinity, alignment: .leading) }
-                            .buttonStyle(.plain).padding()
+                        Label("About", systemImage: "info.circle").tag(SidebarItem.about)
                     }
                     .navigationSplitViewColumnWidth(min: 180, ideal: 210)
                 } detail: {
                     Group {
-                        switch model.section {
+                        switch model.sidebarItem {
                         case .home: HomeView(model: model)
                         case .history: HistoryView(store: model.personalData)
                         case .dictionary: DictionaryView(store: model.personalData)
-                        case .settings:
-                            SettingsView(page: model.settingsSection, settings: model.settings, apiKeyStore: model.apiKeyStore,
+                        case .settings(let page):
+                            SettingsView(page: page, settings: model.settings, apiKeyStore: model.apiKeyStore,
                                          speechAssets: model.speechAssets, onHotkeyChange: model.hotkeyChanged)
                                 .environment(model.personalData)
                         case .about: AboutView().frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
-                    }.navigationTitle(model.section.rawValue)
+                    }.navigationTitle(model.sidebarItem.title)
                 }
             }
         }
@@ -100,9 +119,11 @@ struct Readiness {
         let title: String
         let ready: Bool
         let severity: Severity
+        var caption: String? = nil
     }
     let rows: [Row]
     var ready: Bool { rows.allSatisfy { $0.severity != .blocker || $0.ready } }
+    var allReady: Bool { rows.allSatisfy { $0.ready || $0.severity == .optional } }
 
     init(engine: TranscriptionSelection, cleanup: CleanupSelection, microphone: Bool,
          accessibility: Bool, inputMonitoring: Bool, tapAvailable: Bool, speechReady: Bool, hasKey: Bool) {
@@ -121,9 +142,10 @@ struct Readiness {
                               ready: speechReady, severity: usingFallback ? .warning : .blocker))
         }
         let severity: Severity = engine == .openRouter ? .blocker : (cleanup == .openRouter ? .warning : .optional)
-        let title = severity == .blocker ? "OpenRouter key (required for transcription)" :
-            (severity == .warning ? "OpenRouter key (required for AI cleanup; dictation pastes raw)" : "OpenRouter key (optional)")
-        result.append(Row(id: .key, title: title, ready: hasKey, severity: severity))
+        let caption = severity == .blocker ? "Required for transcription." :
+            (severity == .warning ? "Required for AI cleanup; dictation pastes raw without it." : nil)
+        result.append(Row(id: .key, title: "OpenRouter key", ready: hasKey, severity: severity,
+                          caption: hasKey ? nil : caption))
         rows = result
     }
 }
@@ -131,6 +153,7 @@ struct Readiness {
 struct HomeView: View {
     let model: AppModel
     @State private var trial = ""
+    @State private var showReadinessDetails = false
     private var stats: UsageStats { UsageStats(records: model.personalData.records) }
     private var speechReady: Bool { if case .ready = model.speechAssets.availability { true } else { false } }
     private var keyReady: Bool { (try? model.apiKeyStore.read().isEmpty) == false }
@@ -144,16 +167,27 @@ struct HomeView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 HStack(spacing: 12) {
-                    Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 48, height: 48)
-                    VStack(alignment: .leading) { Text("Utter").font(.largeTitle.bold()); Text("Your voice, wherever you type.").foregroundStyle(.secondary) }
+                    Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 36, height: 36)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Utter").font(.headline)
+                        Text("Your voice, wherever you type.").foregroundStyle(.secondary)
+                    }
                 }
-                GroupBox(readinessState.ready ? "Ready to dictate" : "Action needed to dictate") {
-                    VStack(spacing: 10) {
-                        if model.permissions.finishingSetup {
-                            Text("Finishing setup — restarting Utter…").accessibilityAddTraits(.updatesFrequently)
+                GroupBox {
+                    VStack(alignment: .leading, spacing: 10) {
+                        if readinessState.allReady && !model.permissions.finishingSetup {
+                            HStack {
+                                Label("Ready to dictate — \(model.settings.hotkey.title) to talk", systemImage: "checkmark.circle.fill")
+                                    .foregroundStyle(.green)
+                                Spacer()
+                                Button(showReadinessDetails ? "Hide Details" : "Details") { showReadinessDetails.toggle() }
+                            }
                         }
-                        ForEach(readinessState.rows) { row in
-                            readiness(row)
+                        if !readinessState.allReady || showReadinessDetails || model.permissions.finishingSetup {
+                            if model.permissions.finishingSetup {
+                                Text("Finishing setup — restarting Utter…").accessibilityAddTraits(.updatesFrequently)
+                            }
+                            ForEach(readinessState.rows) { row in readiness(row) }
                         }
                         if model.settings.sttEngine == .onDevice && model.speechAssets.downloading {
                             if let progress = model.speechAssets.progress { ProgressView(progress).accessibilityLabel("Speech asset download") }
@@ -162,36 +196,87 @@ struct HomeView: View {
                         if model.settings.sttEngine == .onDevice, let error = model.speechAssets.errorMessage {
                             Text("Speech download failed: \(error)").foregroundStyle(.red).textSelection(.enabled)
                         }
-                    }.padding(8)
+                    }.padding(8).frame(maxWidth: .infinity, alignment: .leading)
+                } label: {
+                    sectionHeader(readinessState.ready ? "Readiness" : "Action needed to dictate")
                 }
-                GroupBox("Dictation") {
+                GroupBox {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("Hold \(model.settings.hotkey.title), speak, then release to paste. Double-tap to lock; Escape cancels.")
-                        TextField("Try dictation here…", text: $trial, axis: .vertical).textFieldStyle(.roundedBorder).accessibilityLabel("Try dictation")
-                        HStack {
-                            Text(model.pipeline.lastTranscript.isEmpty ? "No dictation yet" : model.pipeline.lastTranscript).lineLimit(3).textSelection(.enabled)
-                            Spacer()
-                            Button("Copy") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(model.pipeline.lastTranscript, forType: .string) }
-                                .disabled(model.pipeline.lastTranscript.isEmpty)
+                        HStack(spacing: 5) {
+                            Text("Hold")
+                            Text(hotkeyBadge).padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(.quaternary, in: RoundedRectangle(cornerRadius: 4))
+                            Text("to speak, then release to paste.")
                         }
-                    }.padding(8)
-                }
-                GroupBox("Usage") {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Words: \(stats.todayWords) today · \(stats.weekWords) in 7 days · \(stats.allWords) all time")
-                        Text("Dictations: \(stats.count) · Average total latency: \(stats.averageLatency.map { String(format: "%.1f s", $0) } ?? "—")")
-                        Text("Estimated time saved: \(Int(stats.timeSaved / 60)) min")
-                        Text("Estimate uses 40 words per minute and dictations with recorded duration. History retention affects these totals.").font(.caption).foregroundStyle(.secondary)
-                    }.frame(maxWidth: .infinity, alignment: .leading).padding(8)
-                }
-            }.padding(28).frame(maxWidth: 800, alignment: .leading)
+                        Text("Double-tap to lock; Escape cancels.").foregroundStyle(.secondary)
+                        TextField("Try dictation here…", text: $trial, axis: .vertical).textFieldStyle(.roundedBorder).accessibilityLabel("Try dictation")
+                        if model.pipeline.lastTranscript.isEmpty {
+                            Text("No dictation yet").foregroundStyle(.secondary)
+                        } else {
+                            HStack(alignment: .top) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    if let last = model.lastDictation, last.cleaned == model.pipeline.lastTranscript {
+                                        Text("\(last.app.appName) · \(last.timestamp.formatted(date: .abbreviated, time: .shortened))")
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    Text(model.pipeline.lastTranscript).lineLimit(2).textSelection(.enabled)
+                                }
+                                Spacer()
+                                Button("Copy") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(model.pipeline.lastTranscript, forType: .string) }
+                            }
+                        }
+                    }.padding(8).frame(maxWidth: .infinity, alignment: .leading)
+                } label: { sectionHeader("Dictation") }
+                GroupBox {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(alignment: .top, spacing: 12) {
+                            stat("\(stats.todayWords)", "Words today")
+                            stat("\(stats.weekWords)", "Words in 7 days")
+                            stat("\(stats.count)", "Dictations")
+                            stat("\(Int(stats.timeSaved / 60))", "Time saved (min)")
+                        }
+                        Text("Average latency: \(stats.averageLatency.map { String(format: "%.1f s", $0) } ?? "—")")
+                        Text("Estimate assumes 40 wpm typing. Totals come from saved history and decrease when history is pruned or turned off.")
+                        if model.personalData.settings.retention == .off {
+                            HStack {
+                                Text("History is off, so usage isn't tracked.")
+                                Button("Open General Settings") { model.show(.settings, settings: .general) }
+                                    .buttonStyle(.link)
+                            }
+                        }
+                    }.font(.caption).foregroundStyle(.secondary).padding(8).frame(maxWidth: .infinity, alignment: .leading)
+                } label: { sectionHeader("Usage") }
+            }
+            .padding(20).padding(.top, 32)
+            .frame(maxWidth: 720, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .center)
         }
         .task(id: model.settings.sttLanguage) { await model.speechAssets.refresh(language: model.settings.sttLanguage) }
     }
+    private var hotkeyBadge: String {
+        switch model.settings.hotkey {
+        case .rightOption: "⌥ Right Option"
+        case .rightCommand: "⌘ Right Command"
+        case .fn: "Fn"
+        case .controlOption: "⌃⌥ Control + Option"
+        }
+    }
+    private func sectionHeader(_ title: String) -> some View {
+        Text(title).font(.headline).foregroundStyle(.secondary)
+    }
+    private func stat(_ value: String, _ label: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(value).font(.title2.weight(.semibold)).monospacedDigit().foregroundStyle(.primary)
+            Text(label).fixedSize(horizontal: false, vertical: true)
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
     private func readiness(_ row: Readiness.Row) -> some View {
-        HStack {
-            Label(row.title, systemImage: row.ready ? "checkmark.circle.fill" : (row.severity == .warning ? "exclamationmark.triangle.fill" : "circle"))
-                .foregroundStyle(row.ready ? Color.green : (row.severity == .warning ? Color.orange : Color.primary))
+        HStack(alignment: .top) {
+            VStack(alignment: .leading, spacing: 2) {
+                Label(row.title, systemImage: row.ready ? "checkmark.circle.fill" : (row.severity == .warning ? "exclamationmark.triangle.fill" : "circle"))
+                    .foregroundStyle(row.ready ? Color.green : (row.severity == .warning ? Color.orange : Color.primary))
+                if let caption = row.caption { Text(caption).font(.caption).foregroundStyle(.secondary).padding(.leading, 20) }
+            }
             Spacer()
             if !row.ready {
                 Button(fixLabel(row.id)) { fix(row.id) }

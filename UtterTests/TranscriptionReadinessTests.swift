@@ -30,6 +30,14 @@ struct TranscriptionReadinessTests {
             }
         }
     }
+    @Test func compactReadinessRequiresNoUnresolvedWarnings() {
+        #expect(state().allReady) // An unused optional key does not need action.
+        #expect(!state(microphone: false).allReady)
+        let missingCleanupKey = state(cleanup: .openRouter)
+        #expect(missingCleanupKey.ready && !missingCleanupKey.allReady)
+        #expect(!state(speechReady: false, hasKey: true).allReady)
+        #expect(state(engine: .openRouter, hasKey: true).allReady)
+    }
     @Test func permissionsAndHotkeyBlockReadiness() {
         #expect(!state(microphone: false).ready)
         #expect(!state(accessibility: false).ready)
