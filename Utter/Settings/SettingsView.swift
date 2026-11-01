@@ -36,6 +36,11 @@ struct SettingsView: View {
                 Picker("STT engine", selection: $settings.sttEngine) {
                     ForEach(TranscriptionSelection.allCases) { Text($0.title).tag($0) }
                 }
+                if settings.sttEngine == .openRouter {
+                    Toggle("Transcribe while speaking (cloud)", isOn: $settings.cloudLiveTranscription)
+                    Text("Uploads speech chunks to OpenRouter during recording. If a chunk fails, retries the full recording after you stop. Turn off to upload only after release.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Picker("Language", selection: $settings.sttLanguage) {
                     Text("Auto").tag("")
                     ForEach(Self.languages, id: \.code) { Text($0.name).tag($0.code) }

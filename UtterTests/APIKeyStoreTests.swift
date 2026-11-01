@@ -108,6 +108,7 @@ struct FileAPIKeyStorageTests {
         storage.key = "external-change-must-not-be-read"
         for _ in 0..<3 {
             #expect(try await transcription.transcribe(audioURL: audio, hints: nil) == "Bearer test-key")
+            #expect(try await transcription.transcribe(audio: Data([0, 1]), hints: nil) == "Bearer test-key")
             #expect(try await cleanup.clean("raw", context: context) == "Bearer test-key")
         }
         try cache.save("  replacement-key\n")

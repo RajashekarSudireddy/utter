@@ -93,7 +93,7 @@ struct OpenRouterRequestBuilder {
     }
 }
 
-@MainActor final class OpenRouterTranscriptionEngine: TranscriptionEngine {
+@MainActor final class OpenRouterTranscriptionEngine: CloudAudioTranscribing {
     private let settings: AppSettings
     private let apiKeyStore: APIKeyStore
     private let session: URLSession
@@ -107,8 +107,14 @@ struct OpenRouterRequestBuilder {
         session.dataTask(with: request) { _, _, _ in }.resume()
     }
     func transcribe(audioURL: URL, hints: [String]?) async throws -> String {
+        try await transcribe(audio: Data(contentsOf: audioURL), format: audioURL.pathExtension, hints: hints)
+    }
+    func transcribe(audio: Data, hints: [String]?) async throws -> String {
+        try await transcribe(audio: audio, format: "wav", hints: hints)
+    }
+    private func transcribe(audio: Data, format: String, hints: [String]?) async throws -> String {
         let request = try OpenRouterRequestBuilder.transcription(
-            audio: Data(contentsOf: audioURL), format: audioURL.pathExtension,
+            audio: audio, format: format,
             model: settings.sttModel, key: apiKeyStore.read(), hints: hints, language: settings.sttLanguage)
         do {
             let (data, response) = try await session.data(for: request)
