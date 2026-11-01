@@ -25,8 +25,11 @@ struct PermissionsView: View {
                 Text("After changing permissions, macOS may require you to quit and reopen Utter. Status updates automatically.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            if permissions.inputMonitoring && !permissions.tapAvailable {
-                Text("The hotkey listener is unavailable. Quit and reopen Utter after granting permissions.").foregroundStyle(.orange)
+            if permissions.needsRelaunch {
+                HStack {
+                    Text("Quit and reopen Utter").foregroundStyle(.orange)
+                    Button("Quit and reopen Utter", action: permissions.relaunch)
+                }
             }
         }
 
@@ -41,6 +44,10 @@ struct PermissionsView: View {
                 Text(granted ? "Allowed" : "Required").foregroundStyle(.secondary)
             }
             Text(detail).font(.callout).foregroundStyle(.secondary)
+            if !granted && (pane == "Privacy_ListenEvent" || pane == "Privacy_Accessibility") {
+                Text("Turn on Utter in the list. If Utter isn’t listed, click + and add /Applications/Utter.app")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
                 if !granted { Button("Request Access", action: request) }
                 Button("Open System Settings") { permissions.openPane(pane) }

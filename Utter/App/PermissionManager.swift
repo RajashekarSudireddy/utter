@@ -9,8 +9,12 @@ import Observation
     private(set) var tapAvailable = false
     var onRefresh: (() -> Bool)?
     var onMicrophoneRequestCompleted: (() -> Void)?
+    private let system: any PermissionSystem
     private var timer: Timer?
+
+    init(system: (any PermissionSystem)? = nil) { self.system = system ?? AppKitPermissionSystem() }
     var ready: Bool { microphone && accessibility && inputMonitoring && tapAvailable }
+    var needsRelaunch: Bool { inputMonitoring && !tapAvailable }
 
     func start() {
         refresh()
@@ -21,22 +25,55 @@ import Observation
     func stop() { timer?.invalidate(); timer = nil }
     func refresh() {
         microphone = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
-        accessibility = AXIsProcessTrusted()
-        inputMonitoring = CGPreflightListenEventAccess()
+        accessibility = system.accessibilityGranted()
+        inputMonitoring = system.inputMonitoringGranted()
         tapAvailable = onRefresh?() ?? false
     }
     func requestMicrophone() {
         Task { _ = await AVCaptureDevice.requestAccess(for: .audio); refresh(); onMicrophoneRequestCompleted?() }
     }
     func requestAccessibility() {
-        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
-        _ = AXIsProcessTrustedWithOptions(options as CFDictionary)
+        system.requestAccessibility()
         refresh()
+        if !accessibility { openPane("Privacy_Accessibility") }
     }
-    func requestInputMonitoring() { _ = CGRequestListenEventAccess(); refresh() }
+    func requestInputMonitoring() {
+        system.requestInputMonitoring()
+        refresh()
+        if !inputMonitoring { openPane("Privacy_ListenEvent") }
+    }
     func openPane(_ anchor: String) {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)") {
-            NSWorkspace.shared.open(url)
+            system.open(url)
+        }
+    }
+    func relaunch() { system.relaunch() }
+}
+
+@MainActor protocol PermissionSystem {
+    func accessibilityGranted() -> Bool
+    func inputMonitoringGranted() -> Bool
+    func requestAccessibility()
+    func requestInputMonitoring()
+    func open(_ url: URL)
+    func relaunch()
+}
+
+@MainActor private struct AppKitPermissionSystem: PermissionSystem {
+    func accessibilityGranted() -> Bool { AXIsProcessTrusted() }
+    func inputMonitoringGranted() -> Bool { CGPreflightListenEventAccess() }
+    func requestAccessibility() {
+        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
+        _ = AXIsProcessTrustedWithOptions(options as CFDictionary)
+    }
+    func requestInputMonitoring() { _ = CGRequestListenEventAccess() }
+    func open(_ url: URL) { NSWorkspace.shared.open(url) }
+    func relaunch() {
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { app, _ in
+            guard app != nil else { return }
+            DispatchQueue.main.async { NSApp.terminate(nil) }
         }
     }
 }
