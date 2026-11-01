@@ -18,6 +18,7 @@ import Observation
     var onRelaunchFailed: (() -> Void)?
     private var relaunchInProgress = false
     private(set) var finishingSetup = false
+    private(set) var relaunchError: String?
     private var failedTapChecks = 0
     private var firstTapFailureAt: TimeInterval?
     private var finishingSince: TimeInterval?
@@ -98,13 +99,19 @@ import Observation
     private func relaunch(destination: OnboardingState.RelaunchDestination) {
         guard !relaunchInProgress else { return }
         relaunchInProgress = true
+        relaunchError = nil
         onWillRelaunch?()
         system.relaunch(destination: destination, onSuccess: { [weak self] in
             self?.onRelaunchOpened?()
         }, onFailure: { [weak self] in
             guard let self else { return }
             self.relaunchInProgress = false
-            self.defaults.removeObject(forKey: self.autoRelaunchKey)
+            self.failedTapChecks = 0
+            self.firstTapFailureAt = nil
+            self.finishingSince = nil
+            self.finishingSetup = false
+            self.defaults.set(true, forKey: self.autoRelaunchKey)
+            self.relaunchError = "Utter could not restart. Try restarting it again."
             self.onRelaunchFailed?()
         })
     }

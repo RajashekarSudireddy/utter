@@ -63,8 +63,11 @@ struct MainWindowView: View {
             }
         }
         .safeAreaInset(edge: .bottom) {
-            if model.permissions.needsRelaunch && !model.permissions.finishingSetup {
+            if (model.permissions.needsRelaunch || model.permissions.relaunchError != nil) && !model.permissions.finishingSetup {
                 HStack {
+                    if let error = model.permissions.relaunchError {
+                        Text(error).foregroundStyle(.red).accessibilityAddTraits(.updatesFrequently)
+                    }
                     Spacer()
                     Button("Restart Utter to finish enabling the hotkey") {
                         if model.showingSetup { model.permissions.relaunch(setupStep: model.onboarding.step) }

@@ -50,6 +50,36 @@ import Testing
         await model.shutdown()
     }
 
+    @Test func failedAutomaticRelaunchDoesNotRetryUntilUserActs() async throws {
+        let name = "utter-auto-relaunch-failure-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let events = RelaunchEvents()
+        let system = TestPermissionSystem()
+        system.inputGranted = true
+        system.onOpen = { events.values.append("open") }
+        var time: TimeInterval = 0
+        let permissions = PermissionManager(system: system, defaults: defaults, now: { time })
+        let presenter = RelaunchTestPresenter(events: events)
+        let model = AppModel(setupPresenter: presenter, permissionManager: permissions, relaunchUI: RelaunchTestUI(events: events))
+        model.showSetup(at: .permissions)
+        permissions.onRefresh = { false }
+        events.values.removeAll()
+        for _ in 0..<5 { permissions.refresh(); time += 1 }
+        #expect(events.values == ["suspend", "hide", "open"])
+        #expect(permissions.finishingSetup)
+        system.failOpen?()
+        #expect(events.values == ["suspend", "hide", "open", "show"])
+        #expect(!permissions.finishingSetup && permissions.relaunchError != nil)
+        for _ in 0..<10 { permissions.refresh(); time += 1 }
+        #expect(events.values.filter { $0 == "open" }.count == 1)
+        #expect(!permissions.finishingSetup && presenter.isOpen)
+        permissions.relaunch(setupStep: .permissions)
+        #expect(events.values.filter { $0 == "open" }.count == 2)
+        #expect(permissions.relaunchError == nil)
+        await model.shutdown()
+    }
+
     @Test func retriesTapThenRelaunchesOnceAndNeverDuringRecording() throws {
         let name = "utter-auto-relaunch-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: name))
