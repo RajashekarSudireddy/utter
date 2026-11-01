@@ -8,6 +8,7 @@ import Observation
     private(set) var inputMonitoring = false
     private(set) var tapAvailable = false
     var onRefresh: (() -> Bool)?
+    var onMicrophoneRequestCompleted: (() -> Void)?
     private var timer: Timer?
     var ready: Bool { microphone && accessibility && inputMonitoring && tapAvailable }
 
@@ -25,7 +26,7 @@ import Observation
         tapAvailable = onRefresh?() ?? false
     }
     func requestMicrophone() {
-        Task { _ = await AVCaptureDevice.requestAccess(for: .audio); refresh() }
+        Task { _ = await AVCaptureDevice.requestAccess(for: .audio); refresh(); onMicrophoneRequestCompleted?() }
     }
     func requestAccessibility() {
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]

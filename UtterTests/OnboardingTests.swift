@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import Utter
@@ -29,6 +30,73 @@ import Testing
         #expect(state.hasCompletedOnboarding)
         state.reopen()
         #expect(state.step == .welcome)
+    }
+
+
+    @Test func progressResumesUntilCompleted() throws {
+        let name = "utter-progress-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let fresh = OnboardingState(defaults: defaults)
+        #expect(fresh.step == .welcome)
+        fresh.next()
+        fresh.next()
+        fresh.reopen()
+        #expect(fresh.step == .transcription)
+        let restored = OnboardingState(defaults: defaults)
+        #expect(restored.step == .transcription)
+        restored.reopen(permissionsReady: false)
+        #expect(restored.step == .transcription)
+        restored.complete()
+        #expect(defaults.object(forKey: "onboardingStep") == nil)
+        let completed = OnboardingState(defaults: defaults)
+        completed.reopen(permissionsReady: true)
+        #expect(completed.step == .welcome)
+        completed.reopen(permissionsReady: false)
+        #expect(completed.step == .permissions)
+    }
+
+    @Test func permissionRefreshDoesNotPresentOrReplaceSetup() {
+        let presenter = TestSetupPresenter()
+        let model = AppModel(setupPresenter: presenter)
+        model.showSetup()
+        #expect(presenter.shows == 1)
+        model.permissions.refresh()
+        #expect(presenter.shows == 1)
+        #expect(presenter.conditionalRestores == 0)
+    }
+
+    @Test func activationUsesConditionalRecovery() async {
+        let presenter = TestSetupPresenter()
+        let model = AppModel(setupPresenter: presenter)
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+        #expect(presenter.conditionalRestores == 1)
+        await model.shutdown()
+    }
+
+    @Test func microphoneCompletionUsesConditionalRecovery() async {
+        let presenter = TestSetupPresenter()
+        let model = AppModel(setupPresenter: presenter)
+        model.permissions.onMicrophoneRequestCompleted?()
+        #expect(presenter.conditionalRestores == 1)
+        await model.shutdown()
+    }
+
+    @Test func setupRecoveryRespectsApplicationAndWindowFocus() {
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 100, height: 100),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        let focus = TestSetupWindowFocus()
+        SetupWindowPresenter.recoverIfNeeded(window: window, isOpen: true, focus: focus)
+        #expect(focus.recoveries == 0)
+        focus.isActive = true
+        focus.hasOtherWindow = true
+        SetupWindowPresenter.recoverIfNeeded(window: window, isOpen: true, focus: focus)
+        #expect(focus.recoveries == 0)
+        focus.hasOtherWindow = false
+        SetupWindowPresenter.recoverIfNeeded(window: window, isOpen: false, focus: focus)
+        #expect(focus.recoveries == 0)
+        SetupWindowPresenter.recoverIfNeeded(window: window, isOpen: true, focus: focus)
+        #expect(focus.recoveries == 1)
     }
 
     @Test(arguments: [false, true]) func freshDefaultsNeedNoKey(appleIntelligenceAvailable: Bool) throws {
@@ -70,4 +138,19 @@ import Testing
         #expect(settings.takeMissingKeyNotice(for: .missingKey) == nil)
         #expect(CleanupSettings(defaults: defaults).takeMissingKeyNotice(for: .missingKey) == nil)
     }
+}
+
+@MainActor private final class TestSetupPresenter: SetupWindowPresenting {
+    var shows = 0
+    var conditionalRestores = 0
+    func show(model: AppModel) { shows += 1 }
+    func restoreIfNeeded() { conditionalRestores += 1 }
+}
+
+@MainActor private final class TestSetupWindowFocus: SetupWindowFocus {
+    var isActive = false
+    var hasOtherWindow = false
+    var recoveries = 0
+    func hasOtherVisibleWindow(than window: NSWindow) -> Bool { hasOtherWindow }
+    func recover(_ window: NSWindow) { recoveries += 1 }
 }
