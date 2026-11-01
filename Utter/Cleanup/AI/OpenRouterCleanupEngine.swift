@@ -69,14 +69,14 @@ struct OpenRouterCleanupRequestBuilder {
 
 @MainActor final class OpenRouterCleanupEngine: CleanupEngine {
     private let settings: CleanupSettings
-    private let keychain: KeychainStore
+    private let apiKeyStore: APIKeyStore
     private let session: URLSession
-    init(settings: CleanupSettings, keychain: KeychainStore, session: URLSession = .shared) {
-        self.settings = settings; self.keychain = keychain; self.session = session
+    init(settings: CleanupSettings, apiKeyStore: APIKeyStore, session: URLSession = .shared) {
+        self.settings = settings; self.apiKeyStore = apiKeyStore; self.session = session
     }
     func clean(_ rawText: String, context: DictationContext) async throws -> String {
         let prompt = CleanupPromptBuilder(tone: .resolve(bundleID: context.bundleID, overrides: settings.toneOverrides), hints: context.hints)
-        let request = try OpenRouterCleanupRequestBuilder.request(text: rawText, prompt: prompt, model: settings.model, key: keychain.read())
+        let request = try OpenRouterCleanupRequestBuilder.request(text: rawText, prompt: prompt, model: settings.model, key: apiKeyStore.read())
         let (data, response) = try await session.data(for: request)
         return try OpenRouterCleanupRequestBuilder.decode(data, status: (response as? HTTPURLResponse)?.statusCode ?? 0)
     }

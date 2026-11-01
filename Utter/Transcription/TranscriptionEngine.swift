@@ -70,15 +70,15 @@ struct OpenRouterRequestBuilder {
 
 @MainActor final class OpenRouterTranscriptionEngine: TranscriptionEngine {
     private let settings: AppSettings
-    private let keychain: KeychainStore
+    private let apiKeyStore: APIKeyStore
     private let session: URLSession
-    init(settings: AppSettings, keychain: KeychainStore, session: URLSession = .shared) {
-        self.settings = settings; self.keychain = keychain; self.session = session
+    init(settings: AppSettings, apiKeyStore: APIKeyStore, session: URLSession = .shared) {
+        self.settings = settings; self.apiKeyStore = apiKeyStore; self.session = session
     }
     func transcribe(audioURL: URL, hints: [String]?) async throws -> String {
         let request = try OpenRouterRequestBuilder.transcription(
             audio: Data(contentsOf: audioURL), format: audioURL.pathExtension,
-            model: settings.sttModel, key: keychain.read(), hints: hints)
+            model: settings.sttModel, key: apiKeyStore.read(), hints: hints)
         do {
             let (data, response) = try await session.data(for: request)
             guard let response = response as? HTTPURLResponse else { throw UtterError.message("No response from OpenRouter.") }
