@@ -22,11 +22,30 @@ enum CleanupSelection: String, CaseIterable, Identifiable {
         didSet { defaults.set(toneOverrides.mapValues(\.rawValue), forKey: "cleanup.toneOverrides") }
     }
 
-    init(defaults: UserDefaults = .standard) {
+    func takeMissingKeyNotice(for status: CleanupStatus) -> String? {
+        guard status == .missingKey, !defaults.bool(forKey: "hasShownMissingCleanupKeyNotice") else { return nil }
+        defaults.set(true, forKey: "hasShownMissingCleanupKeyNotice")
+        return "Add an OpenRouter key in Settings for AI cleanup"
+    }
+
+    init(defaults: UserDefaults = .standard, onDeviceAvailable: Bool? = nil,
+         applicationSupportDirectory: URL = .applicationSupportDirectory) {
         self.defaults = defaults
-        engine = CleanupSelection(rawValue: defaults.string(forKey: "cleanup.engine") ?? "") ?? .off
+        let available = onDeviceAvailable ?? (AppleFoundationModelsCleanupEngine.unavailableReason() == nil)
+        let savedEngine = CleanupSelection(rawValue: defaults.string(forKey: "cleanup.engine") ?? "")
+        // Older versions left the Off default unsaved, but created app-support data at launch.
+        let hasExistingData = FileManager.default.fileExists(atPath: applicationSupportDirectory
+            .appendingPathComponent("com.rajashekar.utter", isDirectory: true).path)
+        let hasExistingPreferences = [
+            "sttModel", "sttEngine", "cloudLiveTranscription", "sttLanguage", "hotkey",
+            "cleanup.engine", "cleanup.model", "cleanup.toneOverrides", "historyRetention",
+            "hasCompletedOnboarding", "hasShownMissingCleanupKeyNotice"
+        ].contains { defaults.object(forKey: $0) != nil }
+        engine = savedEngine ?? (!hasExistingData && !hasExistingPreferences && available ? .onDevice : .off)
         model = defaults.string(forKey: "cleanup.model") ?? Self.defaultModel
         toneOverrides = (defaults.dictionary(forKey: "cleanup.toneOverrides") as? [String: String] ?? [:])
             .compactMapValues(TonePreset.init(rawValue:))
+        // Freeze the initial choice before this launch creates app data or saves other settings.
+        if savedEngine == nil { defaults.set(engine.rawValue, forKey: "cleanup.engine") }
     }
 }

@@ -40,7 +40,7 @@ struct OpenRouterCleanupRequestBuilder {
         guard !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw UtterError.message("Choose a cleanup model in Settings.")
         }
-        var request = URLRequest(url: URL(string: "https://openrouter.ai/api/v1/chat/completions")!)
+        var request = URLRequest(url: try OpenRouterEndpoint.url("https://openrouter.ai/api/v1/chat/completions"))
         request.httpMethod = "POST"
         request.timeoutInterval = TimedCleanupEngine.deadlineSeconds
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
@@ -110,7 +110,7 @@ struct OpenRouterCleanupRequestBuilder {
     }
 
     static func models(session: URLSession = .shared) async throws -> [CleanupChatModel] {
-        var request = URLRequest(url: URL(string: "https://openrouter.ai/api/v1/models")!)
+        var request = URLRequest(url: try OpenRouterEndpoint.url("https://openrouter.ai/api/v1/models"))
         request.timeoutInterval = 10
         let (data, response) = try await session.data(for: request)
         try OpenRouterCleanupRequestBuilder.validate((response as? HTTPURLResponse)?.statusCode ?? 0, data: data)

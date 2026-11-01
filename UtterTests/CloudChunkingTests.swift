@@ -247,7 +247,7 @@ struct CloudAudioChunkerTests {
         let settings = try settings(), transport = ControlledCloudTransport(), apple = CloudTestApple()
         settings.sttEngine = .onDevice; apple.ready = ready
         let cloud = ChunkedCloudTranscriptionEngine(settings: settings, transport: transport)
-        let selected = SelectedTranscriptionEngine(settings: settings, apple: apple, cloud: cloud)
+        let selected = SelectedTranscriptionEngine(settings: settings, apple: apple, cloud: cloud, hasCloudKey: { true })
         selected.beginRecording(hints: [])?(try cloudBuffer(speechAndPause()))
         let result = try await selected.transcribe(audioURL: fullFile, hints: nil)
         #expect(result == (ready ? "apple result" : "whole recording result"))

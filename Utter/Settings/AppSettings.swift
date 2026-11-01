@@ -16,9 +16,11 @@ enum TranscriptionSelection: String, CaseIterable, Identifiable {
     /// Empty means provider auto-detection; Apple uses the Mac's current locale.
     var sttLanguage: String { didSet { defaults.set(sttLanguage, forKey: "sttLanguage") } }
     var hotkey: HotkeyPreset { didSet { defaults.set(hotkey.rawValue, forKey: "hotkey") } }
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, onDeviceCleanupAvailable: Bool? = nil,
+         applicationSupportDirectory: URL = .applicationSupportDirectory) {
         self.defaults = defaults
-        cleanup = CleanupSettings(defaults: defaults)
+        cleanup = CleanupSettings(defaults: defaults, onDeviceAvailable: onDeviceCleanupAvailable,
+                                  applicationSupportDirectory: applicationSupportDirectory)
         sttModel = defaults.string(forKey: "sttModel") ?? "openai/gpt-4o-mini-transcribe"
         sttEngine = TranscriptionSelection(rawValue: defaults.string(forKey: "sttEngine") ?? "") ?? .onDevice
         cloudLiveTranscription = defaults.object(forKey: "cloudLiveTranscription") as? Bool ?? true

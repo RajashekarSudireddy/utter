@@ -39,12 +39,12 @@ private final class OverlayPanel: NSPanel {
         if state == .idle { panel.orderOut(nil); return }
         presentPanel()
     }
-    func showNotice(_ message: String) {
+    func showNotice(_ message: String, duration: Duration? = nil) {
         noticeTask?.cancel()
         model.notice = message
         presentPanel()
         noticeTask = Task { [weak self] in
-            do { try await Task.sleep(for: Self.noticeDuration) } catch { return }
+            do { try await Task.sleep(for: duration ?? Self.noticeDuration) } catch { return }
             self?.model.notice = nil
             self?.panel.orderOut(nil)
         }

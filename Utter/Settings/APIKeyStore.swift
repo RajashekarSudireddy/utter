@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Observation
 
 protocol APIKeyStorage {
     func read() throws -> String
@@ -50,7 +51,7 @@ struct FileAPIKeyStorage: APIKeyStorage {
 }
 
 /// Shared by Settings and both engines; persistence is read only once, at launch.
-@MainActor final class APIKeyStore {
+@MainActor @Observable final class APIKeyStore {
     private let storage: any APIKeyStorage
     private var cachedKey: Result<String, any Error>
 

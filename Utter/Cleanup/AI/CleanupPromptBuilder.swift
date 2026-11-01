@@ -23,7 +23,8 @@ struct CleanupPromptBuilder {
 
     func userPrompt(for transcript: String) -> String {
         // Choose delimiters absent from both inputs so dictated delimiters cannot close the data block.
-        let spellings = String(data: try! JSONEncoder().encode(hints), encoding: .utf8)!
+        let data = (try? JSONEncoder().encode(hints)) ?? Data("[]".utf8)
+        let spellings = String(decoding: data, as: UTF8.self)
         var marker = "UTTER_DATA"
         while transcript.contains(marker) || spellings.contains(marker) { marker += "_" }
         return """

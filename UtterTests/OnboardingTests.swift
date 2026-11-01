@@ -1,0 +1,73 @@
+import Foundation
+import Testing
+@testable import Utter
+
+@MainActor struct OnboardingTests {
+    @Test func completionPersistsOnlyWhenFinishedAndSetupCanReopen() throws {
+        let name = "utter-onboarding-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let state = OnboardingState(defaults: defaults)
+        #expect(!state.hasCompletedOnboarding)
+        #expect(state.step == .welcome)
+        state.back()
+        #expect(state.step == .welcome)
+        for step in OnboardingState.Step.allCases.dropFirst() {
+            state.next()
+            #expect(state.step == step)
+            #expect(!state.hasCompletedOnboarding)
+        }
+        state.next()
+        #expect(state.step == .tryIt)
+        #expect(!OnboardingState(defaults: defaults).hasCompletedOnboarding)
+        state.didDictate = true
+        state.complete()
+        #expect(OnboardingState(defaults: defaults).hasCompletedOnboarding)
+        state.reopen(at: .permissions)
+        #expect(state.step == .permissions)
+        #expect(!state.didDictate)
+        #expect(state.hasCompletedOnboarding)
+        state.reopen()
+        #expect(state.step == .welcome)
+    }
+
+    @Test(arguments: [false, true]) func freshDefaultsNeedNoKey(appleIntelligenceAvailable: Bool) throws {
+        let name = "utter-defaults-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let support = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        let settings = AppSettings(defaults: defaults, onDeviceCleanupAvailable: appleIntelligenceAvailable,
+                                   applicationSupportDirectory: support)
+        #expect(settings.sttEngine == .onDevice)
+        #expect(settings.hotkey == .rightOption)
+        #expect(settings.cleanup.engine == (appleIntelligenceAvailable ? .onDevice : .off))
+        settings.sttEngine = .openRouter
+        settings.cleanup.engine = .openRouter
+        let restored = AppSettings(defaults: defaults, onDeviceCleanupAvailable: appleIntelligenceAvailable,
+                                   applicationSupportDirectory: support)
+        #expect(restored.sttEngine == .openRouter)
+        #expect(restored.cleanup.engine == .openRouter)
+    }
+
+    @Test(arguments: [CleanupStatus.ok, .timedOut, .failed, .shortTranscript, .disabled])
+    func otherCleanupStatusesDoNotConsumeMissingKeyNotice(status: CleanupStatus) throws {
+        let name = "utter-key-notice-status-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let settings = CleanupSettings(defaults: defaults)
+        #expect(settings.takeMissingKeyNotice(for: status) == nil)
+        #expect(!defaults.bool(forKey: "hasShownMissingCleanupKeyNotice"))
+        #expect(settings.takeMissingKeyNotice(for: .missingKey) == "Add an OpenRouter key in Settings for AI cleanup")
+        #expect(settings.takeMissingKeyNotice(for: .missingKey) == nil)
+    }
+
+    @Test func missingKeyNoticeIsShownOnceAcrossLaunches() throws {
+        let name = "utter-key-notice-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let settings = CleanupSettings(defaults: defaults)
+        #expect(settings.takeMissingKeyNotice(for: .missingKey) == "Add an OpenRouter key in Settings for AI cleanup")
+        #expect(settings.takeMissingKeyNotice(for: .missingKey) == nil)
+        #expect(CleanupSettings(defaults: defaults).takeMissingKeyNotice(for: .missingKey) == nil)
+    }
+}
