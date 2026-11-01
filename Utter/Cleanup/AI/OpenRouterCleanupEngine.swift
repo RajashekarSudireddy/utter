@@ -30,18 +30,22 @@ struct OpenRouterCleanupRequestBuilder {
         return request
     }
 
-    static func validate(_ status: Int) throws {
+    static func validate(_ status: Int, data: Data) throws {
         switch status {
         case 200..<300: return
         case 401: throw UtterError.message("OpenRouter rejected the API key. Update it in Settings.")
         case 402: throw UtterError.message("OpenRouter is out of credits.")
         case 408, 504: throw UtterError.message("Cleanup timed out.")
-        default: throw UtterError.message("OpenRouter cleanup failed (HTTP \(status)).")
+        default:
+            if let message = (try? JSONDecoder().decode(OpenRouterErrorResponse.self, from: data))?.error.message?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty {
+                throw UtterError.message("OpenRouter cleanup failed (HTTP \(status)): \(message)")
+            }
+            throw UtterError.message("OpenRouter cleanup failed (HTTP \(status)).")
         }
     }
 
     static func decode(_ data: Data, status: Int) throws -> String {
-        try validate(status)
+        try validate(status, data: data)
         struct Response: Decodable {
             struct Choice: Decodable {
                 struct Message: Decodable { let content: String? }
@@ -49,8 +53,7 @@ struct OpenRouterCleanupRequestBuilder {
                 let finish_reason: String?
             }
             let choices: [Choice]?
-            let error: APIError?
-            struct APIError: Decodable { let message: String? }
+            let error: OpenRouterErrorResponse.APIError?
         }
         let response: Response
         do { response = try JSONDecoder().decode(Response.self, from: data) }
@@ -82,7 +85,7 @@ struct OpenRouterCleanupRequestBuilder {
         var request = URLRequest(url: URL(string: "https://openrouter.ai/api/v1/models")!)
         request.timeoutInterval = 10
         let (data, response) = try await session.data(for: request)
-        try OpenRouterCleanupRequestBuilder.validate((response as? HTTPURLResponse)?.statusCode ?? 0)
+        try OpenRouterCleanupRequestBuilder.validate((response as? HTTPURLResponse)?.statusCode ?? 0, data: data)
         struct Response: Decodable { let data: [CleanupChatModel] }
         return try JSONDecoder().decode(Response.self, from: data).data
             .filter { $0.architecture?.output_modalities?.contains("text") ?? true }
