@@ -74,7 +74,9 @@ import SwiftUI
         recorder.onLevel = { [weak self] in self?.overlay.model.level = $0 }
         permissions.canAutoRelaunch = { [weak self] in
             guard let self else { return false }
-            return self.setupPresenter.isOpen && (self.showingSetup || self.section == .home) && self.pipeline.state != .recording
+            return Self.canAutoRelaunch(windowOpen: self.setupPresenter.isOpen, showingSetup: self.showingSetup,
+                                        setupStep: self.onboarding.step, section: self.section,
+                                        pipelineState: self.pipeline.state, downloading: self.speechAssets.downloading)
         }
         permissions.onAutoRelaunch = { [weak self] in
             guard let self else { return }
@@ -97,6 +99,15 @@ import SwiftUI
             }
             return hotkey.start()
         }
+    }
+    static func canAutoRelaunch(windowOpen: Bool, showingSetup: Bool, setupStep: OnboardingState.Step,
+                                section: MainSection, pipelineState: DictationPipeline.State, downloading: Bool) -> Bool {
+        guard windowOpen, !downloading else { return false }
+        switch pipelineState {
+        case .idle, .error: break
+        case .recording, .transcribing, .cleaning, .inserting: return false
+        }
+        return showingSetup ? setupStep == .permissions : section == .home
     }
     func start() {
         do { try personalData.prune() } catch { personalData.errorMessage = error.localizedDescription }

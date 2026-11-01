@@ -37,6 +37,66 @@ import Testing
         #expect(!permissions.finishingSetup)
     }
 
+    @Test func automaticRecoveryWaitsForSafeState() throws {
+        let name = "utter-safe-relaunch-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let system = TestPermissionSystem()
+        system.inputGranted = true
+        var time: TimeInterval = 0
+        var state: DictationPipeline.State = .idle
+        var step: OnboardingState.Step = .permissions
+        var showingSetup = true
+        var downloading = false
+        var relaunches = 0
+        let permissions = PermissionManager(system: system, defaults: defaults, now: { time })
+        permissions.onRefresh = { false }
+        permissions.canAutoRelaunch = {
+            AppModel.canAutoRelaunch(windowOpen: true, showingSetup: showingSetup, setupStep: step,
+                                     section: .home, pipelineState: state, downloading: downloading)
+        }
+        permissions.onAutoRelaunch = { relaunches += 1 }
+        func tick() { permissions.refresh(); time += 1 }
+        for busy in [DictationPipeline.State.recording, .transcribing, .cleaning, .inserting] {
+            state = busy
+            for _ in 0..<6 { tick() }
+            #expect(relaunches == 0 && !permissions.finishingSetup)
+        }
+        state = .idle
+        for unsafeStep in [OnboardingState.Step.welcome, .transcription, .key, .tryIt] {
+            step = unsafeStep
+            for _ in 0..<6 { tick() }
+            #expect(relaunches == 0 && !permissions.finishingSetup)
+        }
+        step = .permissions
+        tick(); tick(); tick()
+        #expect(permissions.finishingSetup)
+        downloading = true
+        for _ in 0..<6 { tick() }
+        #expect(relaunches == 0 && !permissions.finishingSetup)
+        showingSetup = false
+        for _ in 0..<6 { tick() }
+        #expect(relaunches == 0 && !permissions.finishingSetup)
+        downloading = false
+        for _ in 0..<5 { tick() }
+        #expect(relaunches == 1)
+    }
+
+    @Test func recoveryRequiresOpenHomeOrPermissionStepAndFinishedWork() {
+        func allowed(window: Bool = true, setup: Bool = false, step: OnboardingState.Step = .permissions,
+                     section: MainSection = .home, state: DictationPipeline.State = .idle, downloading: Bool = false) -> Bool {
+            AppModel.canAutoRelaunch(windowOpen: window, showingSetup: setup, setupStep: step,
+                                     section: section, pipelineState: state, downloading: downloading)
+        }
+        #expect(allowed())
+        #expect(allowed(setup: true))
+        #expect(allowed(state: .error("failed")))
+        #expect(!allowed(window: false))
+        #expect(!allowed(section: .settings))
+        #expect(!allowed(setup: true, step: .key))
+        #expect(!allowed(downloading: true))
+    }
+
     @Test func tapRecoveryWithinRetryWindowAvoidsRestart() throws {
         let name = "utter-tap-retry-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: name))
