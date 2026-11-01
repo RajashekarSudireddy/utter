@@ -70,10 +70,17 @@ import Testing
         #expect(permissions.finishingSetup)
         system.failOpen?()
         #expect(events.values == ["suspend", "hide", "open", "show"])
-        #expect(!permissions.finishingSetup && permissions.relaunchError != nil)
+        #expect(!permissions.finishingSetup)
+        #expect(permissions.relaunchError == "Couldn’t restart Utter automatically. Quit and reopen Utter to finish enabling the hotkey.")
         for _ in 0..<10 { permissions.refresh(); time += 1 }
         #expect(events.values.filter { $0 == "open" }.count == 1)
         #expect(!permissions.finishingSetup && presenter.isOpen)
+        let nextLaunch = PermissionManager(system: system, defaults: defaults, now: { time })
+        nextLaunch.onRefresh = { false }
+        nextLaunch.canAutoRelaunch = { true }
+        nextLaunch.onAutoRelaunch = { events.values.append("next launch retry") }
+        for _ in 0..<5 { nextLaunch.refresh(); time += 1 }
+        #expect(events.values.filter { $0 == "next launch retry" }.count == 1)
         permissions.relaunch(setupStep: .permissions)
         #expect(events.values.filter { $0 == "open" }.count == 2)
         #expect(permissions.relaunchError == nil)

@@ -17,6 +17,7 @@ import Observation
     var onRelaunchOpened: (() -> Void)?
     var onRelaunchFailed: (() -> Void)?
     private var relaunchInProgress = false
+    private var automaticRelaunchFailed = false
     private(set) var finishingSetup = false
     private(set) var relaunchError: String?
     private var failedTapChecks = 0
@@ -57,7 +58,7 @@ import Observation
             defaults.removeObject(forKey: autoRelaunchKey)
         }
         guard inputMonitoring, !tapAvailable, canAutoRelaunch?() == true,
-              !defaults.bool(forKey: autoRelaunchKey) else {
+              !automaticRelaunchFailed, !defaults.bool(forKey: autoRelaunchKey) else {
             failedTapChecks = 0; firstTapFailureAt = nil; finishingSince = nil; finishingSetup = false
             return
         }
@@ -110,8 +111,9 @@ import Observation
             self.firstTapFailureAt = nil
             self.finishingSince = nil
             self.finishingSetup = false
-            self.defaults.set(true, forKey: self.autoRelaunchKey)
-            self.relaunchError = "Utter could not restart. Try restarting it again."
+            self.automaticRelaunchFailed = true
+            self.defaults.removeObject(forKey: self.autoRelaunchKey)
+            self.relaunchError = "Couldn’t restart Utter automatically. Quit and reopen Utter to finish enabling the hotkey."
             self.onRelaunchFailed?()
         })
     }

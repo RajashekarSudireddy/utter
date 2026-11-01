@@ -69,14 +69,20 @@ struct MainWindowView: View {
                         Text(error).foregroundStyle(.red).accessibilityAddTraits(.updatesFrequently)
                     }
                     Spacer()
-                    Button("Restart Utter to finish enabling the hotkey") {
-                        if model.showingSetup { model.permissions.relaunch(setupStep: model.onboarding.step) }
-                        else { model.permissions.relaunchHome() }
+                    if model.permissions.relaunchError != nil {
+                        Button("Try Again") { retryRelaunch() }
+                        Button("Quit and reopen Utter") { retryRelaunch() }
+                    } else {
+                        Button("Restart Utter to finish enabling the hotkey") { retryRelaunch() }
                     }
                     Spacer()
                 }.padding(8).background(.bar)
             }
         }
+    }
+    private func retryRelaunch() {
+        if model.showingSetup { model.permissions.relaunch(setupStep: model.onboarding.step) }
+        else { model.permissions.relaunchHome() }
     }
 }
 
