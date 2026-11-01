@@ -11,6 +11,7 @@ Utter ships as a free, ad-hoc signed DMG, without Developer ID signing or notari
 
 ```sh
 ./install.sh --help
+bash scripts/test-install.sh
 xcodegen
 xcodebuild -project Utter.xcodeproj -scheme Utter -configuration Release \
   -destination 'platform=macOS,arch=arm64' \

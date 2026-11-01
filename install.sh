@@ -64,11 +64,16 @@ if pgrep -x Utter >/dev/null; then
 fi
 
 # Stage on the destination volume so a failed copy leaves the installed app intact.
+install_with_sudo=false
+if [[ ! -w /Applications || ( -e /Applications/Utter.app && ! -w /Applications/Utter.app ) ]]; then
+  install_with_sudo=true
+fi
+# Keep this choice after moving the old app: the stage still has its original owner.
 as_admin() {
-  if [[ -w /Applications && ( ! -e /Applications/Utter.app || -w /Applications/Utter.app ) ]]; then
-    "$@"
-  else
+  if "$install_with_sudo"; then
     sudo "$@"
+  else
+    "$@"
   fi
 }
 printf 'Installing /Applications/Utter.app (macOS may ask for your password)…\n'
@@ -76,12 +81,12 @@ stage=$(as_admin mktemp -d /Applications/.utter-install.XXXXXX)
 cleanup() { as_admin rm -rf "$stage"; }
 trap cleanup EXIT
 as_admin ditto --norsrc --noextattr "$product" "$stage/Utter.app"
-codesign --verify --deep --strict "$stage/Utter.app"
+as_admin codesign --verify --deep --strict "$stage/Utter.app"
 if [[ -e /Applications/Utter.app ]]; then
   as_admin mv /Applications/Utter.app "$stage/previous.app"
 fi
 if ! as_admin mv "$stage/Utter.app" /Applications/Utter.app; then
-  if [[ -e "$stage/previous.app" ]]; then
+  if as_admin test -e "$stage/previous.app"; then
     if ! as_admin mv "$stage/previous.app" /Applications/Utter.app; then
       trap - EXIT
       fail "Could not restore the previous app; it is safe at $stage/previous.app."
