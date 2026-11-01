@@ -2,6 +2,10 @@ import Foundation
 
 @MainActor protocol TranscriptionEngine {
     func transcribe(audioURL: URL, hints: [String]?) async throws -> String
+    func prewarm()
+}
+extension TranscriptionEngine {
+    func prewarm() {}
 }
 
 enum UtterError: LocalizedError {
@@ -74,6 +78,12 @@ struct OpenRouterRequestBuilder {
     private let session: URLSession
     init(settings: AppSettings, apiKeyStore: APIKeyStore, session: URLSession = .shared) {
         self.settings = settings; self.apiKeyStore = apiKeyStore; self.session = session
+    }
+    func prewarm() {
+        var request = URLRequest(url: URL(string: "https://openrouter.ai/api/v1/models")!)
+        request.httpMethod = "HEAD"
+        request.timeoutInterval = 4
+        session.dataTask(with: request) { _, _, _ in }.resume()
     }
     func transcribe(audioURL: URL, hints: [String]?) async throws -> String {
         let request = try OpenRouterRequestBuilder.transcription(

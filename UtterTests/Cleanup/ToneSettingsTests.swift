@@ -28,8 +28,9 @@ struct ToneMappingTests {
         let defaults = try #require(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
         let settings = AppSettings(defaults: defaults).cleanup
+        #expect(AppSettings(defaults: defaults).sttModel == "openai/gpt-4o-mini-transcribe")
         #expect(settings.engine == .off)
-        #expect(settings.model == "anthropic/claude-haiku-4.5")
+        #expect(settings.model == "google/gemini-2.5-flash-lite")
         settings.engine = .openRouter
         settings.model = "custom/model"
         settings.toneOverrides["com.apple.mail"] = .code

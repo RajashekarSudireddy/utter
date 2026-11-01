@@ -3,7 +3,9 @@ import Foundation
 /// The deadline must not wait for a provider that ignores cooperative cancellation.
 @MainActor struct TimedCleanupEngine: CleanupEngine {
     let engine: any CleanupEngine
-    var timeout: Duration = .seconds(10)
+    nonisolated static let deadlineSeconds: TimeInterval = 4
+    nonisolated static let deadline: Duration = .seconds(deadlineSeconds)
+    var timeout: Duration = Self.deadline
 
     func clean(_ rawText: String, context: DictationContext) async throws -> String {
         try Task.checkCancellation()
@@ -17,7 +19,7 @@ import Foundation
                 }
                 pending.timer = Task { @MainActor in
                     do { try await Task.sleep(for: timeout) } catch { return }
-                    pending.finish(.failure(UtterError.message("Cleanup timed out.")))
+                    pending.finish(.failure(CleanupTimeoutError()))
                 }
             }
         } onCancel: {
@@ -38,4 +40,8 @@ import Foundation
         timer?.cancel(); timer = nil
         continuation.resume(with: result)
     }
+}
+
+struct CleanupTimeoutError: LocalizedError {
+    var errorDescription: String? { "Cleanup timed out." }
 }

@@ -25,6 +25,9 @@ struct HistoryView: View {
                                     Spacer()
                                     Text(record.timestamp, style: .time).foregroundStyle(.secondary)
                                 }
+                                if let status = record.cleanupLabel {
+                                    Text(status).font(.caption).foregroundStyle(.secondary)
+                                }
                                 Text(record.cleanedText).lineLimit(2).foregroundStyle(.secondary)
                             }
                             .padding(.vertical, 4).tag(record.id)
@@ -44,6 +47,10 @@ struct HistoryView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(record.appName).font(.title2).bold()
                     Text(record.timestamp.formatted(date: .complete, time: .shortened)).foregroundStyle(.secondary)
+                    if let status = record.cleanupLabel { Text(status).font(.callout) }
+                    if let timing = record.latencyLabel {
+                        Text(timing).font(.callout).monospacedDigit().foregroundStyle(.secondary)
+                    }
                     HSplitView {
                         textPanel("Cleaned text", text: record.cleanedText)
                         textPanel("Raw text", text: record.rawText)

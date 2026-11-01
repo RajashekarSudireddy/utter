@@ -16,6 +16,7 @@ private final class OverlayPanel: NSPanel {
 }
 
 @MainActor final class RecordingOverlay {
+    static let noticeDuration: Duration = .seconds(2)
     let model = OverlayModel()
     private let panel: NSPanel
     private var noticeTask: Task<Void, Never>?
@@ -41,7 +42,7 @@ private final class OverlayPanel: NSPanel {
         model.notice = message
         presentPanel()
         noticeTask = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            do { try await Task.sleep(for: Self.noticeDuration) } catch { return }
             self?.model.notice = nil
             self?.panel.orderOut(nil)
         }
@@ -61,7 +62,7 @@ private struct OverlayView: View {
         HStack(spacing: 12) {
             if let notice = model.notice {
                 Image(systemName: "text.bubble")
-                Text(notice).font(.callout).accessibilityAddTraits(.updatesFrequently)
+                Text(notice).font(.callout).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.updatesFrequently)
             } else if model.state == .recording {
                 Image(systemName: "mic.fill").foregroundStyle(.red)
                 VStack(alignment: .leading, spacing: 5) {

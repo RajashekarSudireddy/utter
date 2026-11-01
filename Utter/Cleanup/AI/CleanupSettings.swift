@@ -14,7 +14,7 @@ enum CleanupSelection: String, CaseIterable, Identifiable {
 }
 
 @MainActor @Observable final class CleanupSettings {
-    static let defaultModel = "anthropic/claude-haiku-4.5"
+    static let defaultModel = "google/gemini-2.5-flash-lite"
     private let defaults: UserDefaults
     var engine: CleanupSelection { didSet { defaults.set(engine.rawValue, forKey: "cleanup.engine") } }
     var model: String { didSet { defaults.set(model, forKey: "cleanup.model") } }

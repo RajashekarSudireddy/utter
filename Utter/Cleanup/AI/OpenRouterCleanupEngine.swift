@@ -4,6 +4,29 @@ struct CleanupChatModel: Decodable, Identifiable {
     let id: String
     let name: String
     let architecture: Architecture?
+    var supported_parameters: [String]? = nil
+    var reasoning: Reasoning? = nil
+    struct Reasoning: Decodable {
+        let mandatory: Bool?
+        let default_enabled: Bool?
+    }
+    static let recommendedIDs = ["google/gemini-2.5-flash-lite", "openai/gpt-4.1-nano", "anthropic/claude-haiku-4.5"]
+    var isSlowForDictation: Bool {
+        let id = id.lowercased()
+        if id == "openrouter/free" || id.hasSuffix(":free") { return true }
+        // These measured fast choices support disabling optional reasoning in our request.
+        if Self.recommendedIDs.contains(id) { return false }
+        let label = (id + " " + name).lowercased()
+        let model = id.split(separator: "/").last.map(String.init) ?? id
+        return reasoning?.mandatory == true || reasoning?.default_enabled == true
+            || supported_parameters?.contains("reasoning") == true
+            || label.contains("reasoning") || label.contains("thinking")
+            || label.contains("deepseek-r1") || label.contains("qwq")
+            || ["o1", "o3", "o4"].contains(where: { model == $0 || model.hasPrefix($0 + "-") })
+    }
+    var pickerLabel: String {
+        isSlowForDictation ? "\(name) — slow, not recommended for dictation" : name
+    }
     struct Architecture: Decodable {
         let output_modalities: [String]?
     }
@@ -19,11 +42,15 @@ struct OpenRouterCleanupRequestBuilder {
         }
         var request = URLRequest(url: URL(string: "https://openrouter.ai/api/v1/chat/completions")!)
         request.httpMethod = "POST"
-        request.timeoutInterval = 10
+        request.timeoutInterval = TimedCleanupEngine.deadlineSeconds
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let estimatedInputTokens = (text.utf8.count + 2) / 3
         request.httpBody = try JSONSerialization.data(withJSONObject: [
-            "model": model, "temperature": 0.1, "stream": false,
+            "model": model, "temperature": 0, "stream": false,
+            "reasoning": ["enabled": false],
+            // Conservative UTF-8 token estimate; allow 2× plus headroom for punctuation and tone.
+            "max_tokens": min(16_384, estimatedInputTokens * 2 + 128),
             "messages": [["role": "system", "content": prompt.systemPrompt],
                          ["role": "user", "content": prompt.userPrompt(for: text)]]
         ])
@@ -35,7 +62,7 @@ struct OpenRouterCleanupRequestBuilder {
         case 200..<300: return
         case 401: throw UtterError.message("OpenRouter rejected the API key. Update it in Settings.")
         case 402: throw UtterError.message("OpenRouter is out of credits.")
-        case 408, 504: throw UtterError.message("Cleanup timed out.")
+        case 408, 504: throw CleanupTimeoutError()
         default:
             if let message = (try? JSONDecoder().decode(OpenRouterErrorResponse.self, from: data))?.error.message?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty {
                 throw UtterError.message("OpenRouter cleanup failed (HTTP \(status)): \(message)")

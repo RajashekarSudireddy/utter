@@ -17,13 +17,26 @@ struct CleanupSettingsView: View {
             }
             if settings.engine == .openRouter {
                 Picker("Cleanup model", selection: $settings.model) {
-                    if !models.contains(where: { $0.id == settings.model }) {
-                        Text(settings.model).tag(settings.model)
+                    Section("Recommended for dictation") {
+                        ForEach(CleanupChatModel.recommendedIDs, id: \.self) { id in
+                            Text(models.first(where: { $0.id == id })?.name ?? id).tag(id)
+                        }
                     }
-                    ForEach(models) { Text($0.name).tag($0.id) }
+                    if !CleanupChatModel.recommendedIDs.contains(settings.model), !models.contains(where: { $0.id == settings.model }) {
+                        Text(selectedModel.pickerLabel).tag(settings.model)
+                    }
+                    Section("All models") {
+                        ForEach(models.filter { !CleanupChatModel.recommendedIDs.contains($0.id) }) {
+                            Text($0.pickerLabel).tag($0.id)
+                        }
+                    }
                 }
                 TextField("Model ID", text: $settings.model)
                     .help("Choose a model above or enter any OpenRouter chat model ID.")
+                if selectedModel.isSlowForDictation {
+                    Text("Slow, not recommended for dictation. Choose a recommended model for faster cleanup.")
+                        .font(.caption).foregroundStyle(.orange)
+                }
                 HStack {
                     Button("Refresh Cleanup Models") { Task { await loadModels() } }.disabled(loading)
                     if loading { ProgressView().controlSize(.small) }
@@ -94,6 +107,11 @@ struct CleanupSettingsView: View {
             availability = AppleFoundationModelsCleanupEngine.unavailableReason()
             if settings.engine == .openRouter && models.isEmpty { await loadModels() }
         }
+    }
+
+    private var selectedModel: CleanupChatModel {
+        models.first(where: { $0.id == settings.model })
+            ?? CleanupChatModel(id: settings.model, name: settings.model, architecture: nil)
     }
 
     private func refreshApps() {

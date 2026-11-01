@@ -28,14 +28,14 @@ struct PasteboardSnapshot: Equatable {
 }
 
 @MainActor protocol TextInserting {
-    func insert(_ text: String, into app: DictationContext) async throws
+    func insert(_ text: String, into app: DictationContext, onPaste: () -> Void) async throws
 }
 
 @MainActor final class TextInserter: TextInserting {
     private let pasteboard: NSPasteboard
     init(pasteboard: NSPasteboard = .general) { self.pasteboard = pasteboard }
 
-    func insert(_ text: String, into app: DictationContext) async throws {
+    func insert(_ text: String, into app: DictationContext, onPaste: () -> Void) async throws {
         guard AXIsProcessTrusted() else { throw UtterError.message("Allow Accessibility access in Permissions to paste text.") }
         guard let target = NSRunningApplication(processIdentifier: app.processID), !target.isTerminated else {
             throw UtterError.message("The original app has closed. Copy the transcript from Utter's menu.")
@@ -55,6 +55,7 @@ struct PasteboardSnapshot: Equatable {
         try await pasteAndRestore(text) {
             down.flags = .maskCommand; up.flags = .maskCommand
             down.post(tap: .cghidEventTap); up.post(tap: .cghidEventTap)
+            onPaste()
         }
     }
 

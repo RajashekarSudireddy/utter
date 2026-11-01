@@ -14,10 +14,12 @@ import SwiftUI
     private var permissionWindow: NSWindow?
 
     init() {
+        let session = URLSession.shared
         pipeline = DictationPipeline(recorder: recorder,
-                                     transcription: OpenRouterTranscriptionEngine(settings: settings, apiKeyStore: apiKeyStore),
-                                     cleanup: SelectedCleanupEngine(settings: settings.cleanup, apiKeyStore: apiKeyStore), inserter: TextInserter(),
-                                     postprocess: { [personalData] in personalData.replace($0) }) {
+                                     transcription: OpenRouterTranscriptionEngine(settings: settings, apiKeyStore: apiKeyStore, session: session),
+                                     cleanup: SelectedCleanupEngine(settings: settings.cleanup, apiKeyStore: apiKeyStore, session: session), inserter: TextInserter(),
+                                     postprocess: { [personalData] in personalData.replace($0) },
+                                     cleanupEnabled: { [settings] in settings.cleanup.engine != .off }) {
             guard let app = NSWorkspace.shared.frontmostApplication,
                   app.bundleIdentifier != Bundle.main.bundleIdentifier else { return nil }
             return .init(bundleID: app.bundleIdentifier, appName: app.localizedName ?? "App", processID: app.processIdentifier)
