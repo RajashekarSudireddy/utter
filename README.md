@@ -31,7 +31,7 @@ Utter lives in the menu bar; it has no Dock icon. See [Updating](#updating) for 
 
 ## Install from source
 
-Requires Xcode **27+** and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
+Requires Xcode **26+** with the **macOS 26 SDK or later** (Xcode 26.6 verified in CI) and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`).
 
 ```sh
 git clone https://github.com/RajashekarSudireddy/utter.git && cd utter && ./install.sh
