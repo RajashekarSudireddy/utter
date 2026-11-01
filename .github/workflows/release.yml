@@ -1,0 +1,77 @@
+name: Release DMG
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode and require macOS 26 SDK
+        run: scripts/select-ci-xcode.sh
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate project and check tag
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          xcodegen
+          version=$(xcodebuild -project Utter.xcodeproj -scheme Utter -configuration Release -showBuildSettings -json | /usr/bin/plutil -extract 0.buildSettings.MARKETING_VERSION raw -o - -)
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ || "$RELEASE_TAG" != "v$version" ]]; then
+            echo "::error::Tag $RELEASE_TAG must exactly match MARKETING_VERSION (v$version) in project.yml."
+            exit 1
+          fi
+          echo "RELEASE_VERSION=$version" >> "$GITHUB_ENV"
+      - name: Build Release with ad-hoc signing
+        run: >-
+          xcodebuild -project Utter.xcodeproj -scheme Utter -configuration Release
+          -destination 'platform=macOS,arch=arm64'
+          -derivedDataPath "$HOME/Library/Caches/utter-build"
+          CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= build
+      - name: Verify signature and package DMG
+        run: |
+          app="$HOME/Library/Caches/utter-build/Build/Products/Release/Utter.app"
+          xattr -cr "$app"
+          codesign -v --deep --strict "$app"
+          codesign -d --verbose=4 "$app" 2>&1 | tee "$RUNNER_TEMP/utter-signature.txt"
+          grep -q 'Signature=adhoc' "$RUNNER_TEMP/utter-signature.txt"
+          grep -q 'flags=.*runtime' "$RUNNER_TEMP/utter-signature.txt"
+          scripts/make-dmg.sh "$app" "$RELEASE_VERSION"
+          scripts/test-dmg.sh "dist/Utter-$RELEASE_VERSION.dmg"
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          cat > "$RUNNER_TEMP/first-launch.md" <<'EOF'
+          ### First launch
+
+          Requires macOS 26 or newer and Apple Silicon. Open the DMG and drag Utter to Applications, then eject the DMG.
+
+          Utter is free and ad-hoc signed, without an Apple Developer ID or notarization. macOS will warn on first launch. Try opening Utter, then go to **System Settings → Privacy & Security → Open Anyway** and confirm.
+
+          Grant **Accessibility**, **Input Monitoring**, and **Microphone** access when asked. Add your own OpenRouter API key in Utter Settings for cloud features.
+
+          After each update, quit Utter and reset stale permissions in Terminal:
+
+          ```sh
+          tccutil reset Accessibility com.rajashekar.utter
+          tccutil reset ListenEvent com.rajashekar.utter
+          ```
+
+          Reopen Utter and grant Accessibility + Input Monitoring again. Ad-hoc signatures change between builds; these permissions may not survive an update.
+          EOF
+          gh release create "$RELEASE_TAG" \
+            "dist/Utter-$RELEASE_VERSION.dmg" "dist/Utter-$RELEASE_VERSION.dmg.sha256" \
+            --verify-tag --title "Utter $RELEASE_VERSION" \
+            --generate-notes --notes-file "$RUNNER_TEMP/first-launch.md"

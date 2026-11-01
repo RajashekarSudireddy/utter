@@ -5,3 +5,6 @@ DerivedData/
 *.xcuserstate
 
 signing.xcconfig
+dist/
+build/
+*.dmg

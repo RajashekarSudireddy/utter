@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode and require macOS 26 SDK
+        id: xcode
+        run: scripts/select-ci-xcode.sh
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Cache derived data outside the checkout
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/utter-build
+          key: utter-ci-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.xcode-build }}-${{ hashFiles('project.yml', 'Config.xcconfig') }}-${{ github.sha }}
+          restore-keys: |
+            utter-ci-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.xcode-build }}-${{ hashFiles('project.yml', 'Config.xcconfig') }}-
+      - name: Generate project
+        run: xcodegen
+      - name: Build
+        run: >-
+          xcodebuild -project Utter.xcodeproj -scheme Utter -configuration Debug
+          -destination 'platform=macOS,arch=arm64'
+          -derivedDataPath "$HOME/Library/Caches/utter-build"
+          CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= build
+      - name: Test
+        run: >-
+          xcodebuild -project Utter.xcodeproj -scheme Utter -configuration Debug
+          -destination 'platform=macOS,arch=arm64'
+          -derivedDataPath "$HOME/Library/Caches/utter-build"
+          CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= test
