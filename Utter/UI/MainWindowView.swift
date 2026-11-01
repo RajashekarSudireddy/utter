@@ -93,7 +93,7 @@ struct Readiness {
         if engine == .onDevice {
             let usingFallback = !speechReady && hasKey
             result.append(Row(id: .speechAssets,
-                              title: usingFallback ? "Speech assets unavailable; audio will be sent to OpenRouter" : "Speech assets",
+                              title: usingFallback ? "Speech model not downloaded, so dictation uses OpenRouter (audio is sent to OpenRouter). Download for on-device." : "Speech assets",
                               ready: speechReady, severity: usingFallback ? .warning : .blocker))
         }
         let severity: Severity = engine == .openRouter ? .blocker : (cleanup == .openRouter ? .warning : .optional)
