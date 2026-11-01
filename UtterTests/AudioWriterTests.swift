@@ -3,8 +3,8 @@ import Testing
 @testable import Utter
 
 struct AudioWriterTests {
-    @Test func convertsStereo48kToMono16kAACAndClosesFile() throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("utter-conversion-test-\(UUID()).m4a")
+    @Test func convertsStereo48kToMono16kWAVAndClosesFile() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("utter-conversion-test-\(UUID()).wav")
         defer { try? FileManager.default.removeItem(at: url) }
         let format = try #require(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 2, interleaved: false))
         let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4800))
@@ -19,11 +19,24 @@ struct AudioWriterTests {
         let result = try AVAudioFile(forReading: url)
         #expect(result.fileFormat.sampleRate == 16_000)
         #expect(result.fileFormat.channelCount == 1)
-        #expect(result.fileFormat.streamDescription.pointee.mFormatID == kAudioFormatMPEG4AAC)
+        let description = result.fileFormat.streamDescription.pointee
+        #expect(description.mFormatID == kAudioFormatLinearPCM)
+        #expect(description.mBitsPerChannel == 16)
+        #expect(description.mBytesPerFrame == 2)
+        #expect(description.mFormatFlags & kAudioFormatFlagIsFloat == 0)
+        #expect(description.mFormatFlags & kAudioFormatFlagIsBigEndian == 0)
+        #expect(description.mFormatFlags & kAudioFormatFlagIsSignedInteger != 0)
         #expect(result.length >= 159_900)
         #expect(result.length < 162_000)
         let data = try Data(contentsOf: url)
-        #expect(data.count > 10_000)
-        #expect(data.count < 160_000) // Below half the 320 KB PCM equivalent, including M4A overhead.
+        #expect(String(decoding: data.prefix(4), as: UTF8.self) == "RIFF")
+        #expect(String(decoding: data[8..<12], as: UTF8.self) == "WAVE")
+        #expect(data.count >= result.length * 2)
+        #expect(data.count <= result.length * 2 + 4096) // Allow AVAudioFile's 4 KB WAV header.
+        let request = try OpenRouterRequestBuilder.transcription(audio: data, format: writer.url.pathExtension,
+                                                               model: "microsoft/mai-transcribe-2", key: "test", hints: nil)
+        let requestData = try #require(request.httpBody)
+        let body = try #require(JSONSerialization.jsonObject(with: requestData) as? [String: Any])
+        #expect((body["input_audio"] as? [String: String])?["format"] == "wav")
     }
 }

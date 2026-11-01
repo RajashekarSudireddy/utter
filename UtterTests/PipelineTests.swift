@@ -7,7 +7,7 @@ import SwiftData
     var starts = 0
     var cancelled = false
     var startError: Error?
-    var url = URL(fileURLWithPath: "/tmp/utter-test.m4a")
+    var url = URL(fileURLWithPath: "/tmp/utter-test.wav")
     func start() throws { if let startError { throw startError }; starts += 1 }
     func stop() throws -> URL { url }
     func cancel() { cancelled = true }
@@ -175,7 +175,7 @@ import SwiftData
 
     @Test(arguments: [false, true]) func shutdownWaitsForTranscriptionCleanup(afterPriorCancel: Bool) async throws {
         let recorder = MockRecorder(), stt = MockTranscription(), inserter = MockInserter()
-        recorder.url = FileManager.default.temporaryDirectory.appendingPathComponent("utter-shutdown-\(UUID()).m4a")
+        recorder.url = FileManager.default.temporaryDirectory.appendingPathComponent("utter-shutdown-\(UUID()).wav")
         try Data([1, 2, 3]).write(to: recorder.url)
         defer { try? FileManager.default.removeItem(at: recorder.url) }
         stt.suspended = true

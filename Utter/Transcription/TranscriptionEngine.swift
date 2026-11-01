@@ -14,6 +14,11 @@ struct STTModel: Decodable, Identifiable, Hashable {
     let name: String
 }
 
+struct OpenRouterErrorResponse: Decodable {
+    let error: APIError
+    struct APIError: Decodable { let message: String? }
+}
+
 struct OpenRouterRequestBuilder {
     static func transcription(audio: Data, format: String, model: String, key: String, hints: [String]?) throws -> URLRequest {
         guard !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -42,19 +47,23 @@ struct OpenRouterRequestBuilder {
     }
 
     static func decode(_ data: Data, status: Int) throws -> String {
-        try validate(status)
+        try validate(status, data: data)
         struct Response: Decodable { let text: String }
         do { return try JSONDecoder().decode(Response.self, from: data).text }
         catch { throw UtterError.message("OpenRouter returned an unreadable transcript. Try again.") }
     }
 
-    static func validate(_ status: Int) throws {
+    static func validate(_ status: Int, data: Data) throws {
         switch status {
         case 200..<300: return
         case 401: throw UtterError.message("OpenRouter rejected the API key. Update it in Settings.")
         case 402: throw UtterError.message("OpenRouter is out of credits. Add credits to your account.")
         case 408, 504: throw UtterError.message("Transcription timed out. Try a shorter recording.")
-        default: throw UtterError.message("OpenRouter request failed (HTTP \(status)). Try again.")
+        default:
+            if let message = (try? JSONDecoder().decode(OpenRouterErrorResponse.self, from: data))?.error.message?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty {
+                throw UtterError.message("OpenRouter request failed (HTTP \(status)): \(message)")
+            }
+            throw UtterError.message("OpenRouter request failed (HTTP \(status)). Try again.")
         }
     }
 }
@@ -81,7 +90,7 @@ struct OpenRouterRequestBuilder {
     static func models(session: URLSession = .shared) async throws -> [STTModel] {
         let url = URL(string: "https://openrouter.ai/api/v1/models?output_modalities=transcription")!
         let (data, response) = try await session.data(from: url)
-        try OpenRouterRequestBuilder.validate((response as? HTTPURLResponse)?.statusCode ?? 0)
+        try OpenRouterRequestBuilder.validate((response as? HTTPURLResponse)?.statusCode ?? 0, data: data)
         struct Response: Decodable { let data: [STTModel] }
         return try JSONDecoder().decode(Response.self, from: data).data.sorted { $0.name < $1.name }
     }

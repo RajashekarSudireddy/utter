@@ -24,8 +24,10 @@ final class AudioWriter: @unchecked Sendable {
         }
         self.format = format; self.converter = converter
         file = try AVAudioFile(forWriting: url, settings: [
-            AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 16_000,
-            AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 32_000
+            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16_000,
+            AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsNonInterleaved: false
         ], commonFormat: .pcmFormatFloat32, interleaved: false)
     }
 
@@ -95,7 +97,7 @@ final class AudioWriter: @unchecked Sendable {
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else { throw UtterError.message("No microphone is available.") }
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("utter-\(UUID().uuidString).m4a")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("utter-\(UUID().uuidString).wav")
         let writer: AudioWriter
         do { writer = try AudioWriter(input: format, url: url) }
         catch { try? FileManager.default.removeItem(at: url); throw error }

@@ -49,8 +49,25 @@ struct OpenRouterCleanupTests {
     }
 
     @Test(arguments: [401, 402, 408, 429, 500, 504]) func rejectsHTTPError(status: Int) {
-        #expect(throws: (any Error).self) {
-            try OpenRouterCleanupRequestBuilder.decode(Data(#"{"error":{"message":"failure"}}"#.utf8), status: status)
+        do {
+            _ = try OpenRouterCleanupRequestBuilder.decode(Data(#"{"error":{"message":"failure"}}"#.utf8), status: status)
+            Issue.record("Expected HTTP failure")
+        } catch {
+            let message = error.localizedDescription
+            if status == 401 { #expect(message == "OpenRouter rejected the API key. Update it in Settings.") }
+            if status == 402 { #expect(message == "OpenRouter is out of credits.") }
+            if status == 408 || status == 504 { #expect(message == "Cleanup timed out.") }
+            if status == 429 || status == 500 { #expect(message == "OpenRouter cleanup failed (HTTP \(status)): failure") }
+        }
+    }
+
+    @Test(arguments: ["", "not JSON", "{}", #"{"error":{}}"#, #"{"error":{"message":" \n"}}"#])
+    func fallsBackForMissingErrorMessage(json: String) {
+        do {
+            _ = try OpenRouterCleanupRequestBuilder.decode(Data(json.utf8), status: 400)
+            Issue.record("Expected HTTP failure")
+        } catch {
+            #expect(error.localizedDescription == "OpenRouter cleanup failed (HTTP 400).")
         }
     }
 }

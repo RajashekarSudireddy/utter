@@ -53,7 +53,7 @@ struct DictionaryTests {
     }
     @Test func requestAlsoBoundsDirectCallerHints() throws {
         let terms = (0..<100).map { "\($0)" + String(repeating: "x", count: 100) }
-        let request = try OpenRouterRequestBuilder.transcription(audio: Data(), format: "m4a", model: "openai/test", key: "key", hints: terms)
+        let request = try OpenRouterRequestBuilder.transcription(audio: Data(), format: "wav", model: "openai/test", key: "key", hints: terms)
         let data = try #require(request.httpBody)
         let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
         let provider = try #require(body["provider"] as? [String: Any])
