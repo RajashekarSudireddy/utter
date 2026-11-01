@@ -9,14 +9,20 @@ import SwiftUI
     let hotkey = HotkeyMonitor()
     let overlay = RecordingOverlay()
     let recorder = AudioRecorder()
+    let appleSpeech = AppleSpeechTranscriptionEngine()
+    let speechAssets: SpeechAssetSettings
+    let transcription: SelectedTranscriptionEngine
     let personalData = PersonalDataStore()
     let pipeline: DictationPipeline
     private var permissionWindow: NSWindow?
 
     init() {
         let session = URLSession.shared
+        speechAssets = SpeechAssetSettings(provider: appleSpeech)
+        transcription = SelectedTranscriptionEngine(settings: settings, apple: appleSpeech,
+            cloud: OpenRouterTranscriptionEngine(settings: settings, apiKeyStore: apiKeyStore, session: session))
         pipeline = DictationPipeline(recorder: recorder,
-                                     transcription: OpenRouterTranscriptionEngine(settings: settings, apiKeyStore: apiKeyStore, session: session),
+                                     transcription: transcription,
                                      cleanup: SelectedCleanupEngine(settings: settings.cleanup, apiKeyStore: apiKeyStore, session: session), inserter: TextInserter(),
                                      postprocess: { [personalData] in personalData.replace($0) },
                                      cleanupEnabled: { [settings] in settings.cleanup.engine != .off }) {
@@ -48,6 +54,7 @@ import SwiftUI
             if state != .recording { hotkey.reset() }
         }
         pipeline.onCleanupFallback = { [weak self] in self?.overlay.showNotice($0) }
+        transcription.onNotice = { [weak self] in self?.overlay.model.transcriptionNotice = $0 }
         overlay.model.dismiss = { [weak self] in self?.pipeline.dismissError() }
         recorder.onLevel = { [weak self] in self?.overlay.model.level = $0 }
         permissions.onRefresh = { [weak self] in

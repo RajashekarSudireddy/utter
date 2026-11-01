@@ -1,6 +1,6 @@
 # Utter
 
-A personal, native menu-bar dictation app for Apple Silicon, macOS 26 or later. Hold a modifier, speak, and release to transcribe through OpenRouter and paste into the app you started in. Text appears after recording stops.
+A personal, native menu-bar dictation app for Apple Silicon, macOS 26 or later. Hold a modifier, speak, and release to paste into the app you started in. Apple live speech transcribes on this Mac while you speak; OpenRouter remains available for cloud transcription and fallback. Text pastes after recording stops.
 
 ## Build and run
 
@@ -50,7 +50,7 @@ Utter opens a permission checklist and checks status every second. Use **Request
 
 System Settings → Privacy & Security contains all three. macOS may require a restart of Utter after a grant. The listener retries automatically while the app runs; the checklist reports when it is unavailable. The menu’s **Permissions…** opens this window again.
 
-Open **Utter → Settings…**, enter an OpenRouter API key, and click **Save Key**. It is stored at `~/Library/Application Support/com.rajashekar.utter/openrouter-key` as plaintext, protected by owner-only file permissions (`0600`) in a private directory (`0700`), alongside `PersonalData.store`. It is read once at launch and cached in memory; Save Key and Remove Key update the running app immediately. Remove Key deletes the file, or quit Utter and delete that file manually. It is never stored in UserDefaults or source files. The STT model defaults to `openai/gpt-4o-mini-transcribe`; the picker fetches choices from `GET /api/v1/models?output_modalities=transcription`. If discovery fails, your saved model remains selected. Launch at login uses `SMAppService`; use a stable copy of the app in Applications for normal use and approve it in Login Items if macOS asks.
+For cloud transcription, fallback, or cloud cleanup, open **Utter → Settings…**, enter an OpenRouter API key, and click **Save Key**. It is stored at `~/Library/Application Support/com.rajashekar.utter/openrouter-key` as plaintext, protected by owner-only file permissions (`0600`) in a private directory (`0700`), alongside `PersonalData.store`. It is read once at launch and cached in memory; Save Key and Remove Key update the running app immediately. Remove Key deletes the file, or quit Utter and delete that file manually. It is never stored in UserDefaults or source files. Settings → Transcription defaults to **On-device (Apple, live)**. Download speech assets there to enable it; until assets are installed, or when the selected locale is unsupported, Utter uses OpenRouter and shows a notice in the recording pill. Selecting **OpenRouter (cloud)** explicitly preserves that choice across launches. Apple live speech uses the existing Microphone grant and does not require the older Speech Recognition authorization or `NSSpeechRecognitionUsageDescription` ([Apple permission documentation](https://developer.apple.com/documentation/speech/asking-permission-to-use-speech-recognition)). The fallback/cloud STT model defaults to `openai/gpt-4o-mini-transcribe`; the picker fetches choices from `GET /api/v1/models?output_modalities=transcription`. If discovery fails, your saved model remains selected. Launch at login uses `SMAppService`; use a stable copy of the app in Applications for normal use and approve it in Login Items if macOS asks.
 
 Existing installations must enter the key once again: Utter never reads or deletes the old Keychain item automatically, so launch, Settings, and dictation cannot trigger API-key Keychain password dialogs, including after ad-hoc rebuilds. To remove the unused old item manually, open **Keychain Access**, search the login keychain for `com.rajashekar.utter.openrouter` (account `api-key`), and delete that item.
 
@@ -67,43 +67,51 @@ A single short tap does nothing. Two short taps within 350 ms lock recording on;
 
 The target app/window should remain open with the desired insertion point. M1 remembers the application process, not a specific document or text selection. Very slow apps may read the clipboard later than the restore delay; if pasting fails, use **Copy: [last transcript]** in the menu. Secure fields and apps that reject synthetic paste may not accept insertion. Error messages stay visible until dismissed or the next recording starts.
 
-## Choosing models
+## Choosing models / speed
 
-For fast dictation, use `openai/gpt-4o-mini-transcribe` for STT and `google/gemini-2.5-flash-lite` for cleanup (the defaults for new model selections). Existing saved selections are preserved. Enable OpenRouter cleanup in Settings → AI cleanup; the engine is Off until enabled. Both IDs were verified in the [OpenRouter chat catalog](https://openrouter.ai/api/v1/models) and [transcription catalog](https://openrouter.ai/api/v1/models?output_modalities=transcription).
+For the lowest release→paste latency, choose **On-device (Apple, live)** in Settings → Transcription and download the selected language’s speech assets. Download progress and errors appear in Settings. SpeechAnalyzer consumes microphone buffers while you speak, keeps its model warm for the app’s lifetime, and finalizes the remaining speech on release before cleanup. The target is **about 1.0 s release→paste** with fast cleanup; this is a target, not a measured result for the Apple path. Real-mic latency and accuracy versus `gpt-4o-mini-transcribe` still need a human comparison. The first recording may need extra model preparation time.
 
-These are measured wall-clock times from real OpenRouter API calls using **8 seconds of audio** and its transcript for cleanup. They are individual observations, not guaranteed latency:
+**Language: Auto** omits `language` for OpenRouter so its provider detects speech. Apple live speech uses the Mac’s current locale for Auto; select a language explicitly when speaking another language. Apple resolves equivalent supported locales. Missing assets or unsupported locales use the complete WAV with OpenRouter, with a visible fallback notice. An analyzer error or empty result also retries through OpenRouter. Downloading assets requires a network connection; installed Apple transcription runs locally.
 
-| Stage | Model | Measured time |
-| --- | --- | ---: |
-| STT | `openai/gpt-4o-mini-transcribe` | **1.0 s** |
-| STT | `openai/whisper-large-v3-turbo` | 2.2 s |
-| STT | `microsoft/mai-transcribe-2` | 2.6 s |
-| Cleanup | `google/gemini-2.5-flash-lite` | **1.0 s** |
-| Cleanup | `openai/gpt-4.1-nano` | 1.4 s |
-| Cleanup | `anthropic/claude-haiku-4.5` | 1.7 s |
-| Cleanup | `openrouter/free` | **6.0 s** |
+For cloud STT choose **`openai/gpt-4o-mini-transcribe`** or **`deepgram/nova-3`**, the recommended picker choices. Known slower STT choices remain selectable with a warning. For cleanup choose **`google/gemini-2.5-flash-lite`** (default model); enable OpenRouter cleanup in Settings → AI cleanup, which is Off until enabled. Existing saved model selections are preserved.
 
-The cleanup picker puts those three fast cleanup choices first. `openrouter/free` routes to varying free models (the measurement routed to Nemotron-3-Ultra 550B); free variants and reasoning/thinking models can be slow and are marked as not recommended for dictation. You can still enter any model ID. Optional reasoning is disabled with OpenRouter's documented [`reasoning.enabled: false`](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens); mandatory reasoning models may ignore or reject this setting. Cleanup requests use temperature 0 and a bounded output budget of roughly twice the input token estimate plus headroom. STT, cleanup, discovery, and the recording-start HEAD pre-warm reuse `URLSession.shared` for connection pooling.
+The following are individual wall-clock observations from real OpenRouter requests, not guarantees. The measured user dictation took **3.9 s release→paste**: **2.7 s STT** with `microsoft/mai-transcribe-2` plus **1.0 s cleanup**.
+
+| STT model | 8.5 s audio | 1.6 s audio |
+| --- | ---: | ---: |
+| `openai/gpt-4o-mini-transcribe` | **1.1–1.5 s** | **0.8 s** |
+| `microsoft/mai-transcribe-2` | 2.2–2.4 s | 0.75–1.7 s |
+| `deepgram/nova-3` | 1.6–1.8 s | 1.0–1.3 s |
+| `meta/muse-voice-transcribe-1.0` | 3.3–5.0 s | — |
+
+| Cleanup model | Default routing | Latency routing |
+| --- | ---: | ---: |
+| `google/gemini-2.5-flash-lite` | 1.8 s | **0.96 s** |
+| `~anthropic/claude-haiku-latest` | ~1.0 s | ~1.0 s |
+
+Short STT requests still have about **0.8 s fixed overhead**. FLAC was no faster than WAV for these short clips. Finishing most transcription before release removes more waiting than changing the container format. OpenRouter’s transcription schema does not document streaming or latency-routing options, so Utter does not send them to STT. Cleanup chat requests use documented `provider: {"sort":"latency"}` routing, optional reasoning disabled, temperature 0, and a bounded output budget of roughly twice the input token estimate plus headroom. STT, cleanup, discovery, and the recording-start HEAD pre-warm reuse `URLSession.shared` for connection pooling.
+
+The cleanup picker also recommends `openai/gpt-4.1-nano` and `anthropic/claude-haiku-4.5`; earlier 8-second-audio transcript measurements were 1.4 s and 1.7 s respectively. `openrouter/free` took 6.0 s. Free variants and reasoning/thinking models remain marked as slow. Optional reasoning is disabled with OpenRouter's documented [`reasoning.enabled: false`](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens); mandatory reasoning models may ignore or reject this setting.
 
 Transcripts of three whitespace-separated words or fewer skip AI cleanup and paste immediately after local dictionary replacements. Longer cleanup has a **4-second deadline**. On error or timeout, Utter pastes the raw transcript unchanged and shows “Cleanup skipped (timed out/error). Pasted raw text.” for two seconds. History marks whether cleanup completed, was disabled, was skipped for a short transcript, timed out, or failed.
 
-History details show **STT**, **Cleanup**, and **Total** timings. STT runs from recording stop through transcription completion; Cleanup measures the cleanup stage including fallback; Total runs from release/automatic stop to dispatching the paste shortcut, excluding clipboard restoration. Timings and cleanup status are also logged with `os.Logger` under subsystem `com.rajashekar.utter`, category `latency`; transcript content is not logged. Older history entries have no status or timings.
+History details show **STT**, **Cleanup**, and **Total** timings. STT runs from recording stop through transcription completion, including Apple finalization (live work before release is excluded); Cleanup measures the cleanup stage including fallback; Total runs from release/automatic stop to dispatching the paste shortcut, excluding clipboard restoration. Timings and cleanup status are also logged with `os.Logger` under subsystem `com.rajashekar.utter`, category `latency`; transcript content is not logged. Older history entries have no status or timings.
 
 ## Audio and privacy
 
-`AVAudioEngine` captures microphone input, converts it to **mono 16 kHz**, and writes **16-bit signed little-endian PCM (LEI16) in a WAV container** in the system temporary directory. On stop, the complete file is sent as base64 JSON to `https://openrouter.ai/api/v1/audio/transcriptions`; no live streaming occurs. The temporary recording is deleted after success, error, or cancellation (a cancelled request deletes it when its asynchronous task unwinds). Force-quitting or a crash can leave `utter-*.wav` files in the system temp directory. Completed dictations persist raw and final text locally in SwiftData, with 30-day retention by default. Settings → Keep history offers Forever, 30 days, 7 days, or Off. Launch, new completions, and retention changes prune expired text. Off clears saved history and stops saving; the last prepared transcript stays in memory for manual copy. History never stores audio.
+`AVAudioEngine` captures microphone input, converts it to **mono 16 kHz**, and writes **16-bit signed little-endian PCM (LEI16) in a WAV container** in the system temporary directory. The WAV remains available as a fallback for both engines. With Apple live speech, copied buffers also feed SpeechAnalyzer during recording; after successful finalization the audio is not uploaded. With OpenRouter selected, or Apple fallback, the complete file is sent on stop as base64 JSON to `https://openrouter.ai/api/v1/audio/transcriptions`. Enabling OpenRouter cleanup sends transcript text even when STT runs on device; choose on-device cleanup or Off to keep text local. The temporary recording is deleted after success, error, or cancellation (a cancelled request deletes it when its asynchronous task unwinds). Force-quitting or a crash can leave `utter-*.wav` files in the system temp directory. Completed dictations persist raw and final text locally in SwiftData, with 30-day retention by default. Settings → Keep history offers Forever, 30 days, 7 days, or Off. Launch, new completions, and retention changes prune expired text. Off clears saved history and stops saving; the last prepared transcript stays in memory for manual copy. History never stores audio.
 
 Audio uses about **1.92 MB per minute** (16,000 samples/second × 2 bytes/sample). At the **10-minute automatic stop**, the WAV file is about **19.2 MB**, or **25.6 MB after base64 encoding**, plus JSON overhead. OpenRouter documents a 25 MB audio-file cap on some provider routes; the WAV file stays below that cap, but providers with stricter request-body limits may require shorter recordings. Long recordings may also exceed the upstream processing timeout. If a provider rejects a recording or it times out, retry with a shorter recording. HTTP failures include the provider’s error message when available; API-key, credit, and timeout errors retain their specific guidance.
 
-OpenRouter and its routed provider process your audio under their policies. See the [OpenRouter STT schema](https://openrouter.ai/docs/guides/overview/multimodal/stt). Requests use `input_audio.data` (raw base64), `input_audio.format: "wav"`, `model`, and `response_format: json`.
+OpenRouter and its routed provider process your audio under their policies. See the [OpenRouter STT schema](https://openrouter.ai/docs/guides/overview/multimodal/stt). Requests use `input_audio.data` (raw base64), `input_audio.format: "wav"`, `model`, `response_format: json`, and `language` when explicitly selected.
 
-The optional hints seam uses documented `provider.options` prompts for OpenAI/Groq model families; unsupported families omit hints rather than sending an ignored top-level `prompt`. Settings → Dictionary… manages searchable vocabulary and optional “heard as → write as” replacements. Hints preserve creation order, remove duplicates, and are limited to 50 terms, 64 characters each, and 1,024 characters total. Replacements run after cleanup using case-insensitive whole-word matching; longer matching phrases win, and replacements do not cascade.
+Apple does not document `AnalysisContext.contextualStrings` vocabulary biasing for `SpeechTranscriber` (it documents it for `DictationTranscriber`), so Apple live speech relies on cleanup and `DictionaryReplacer` for dictionary corrections. The cloud hints seam uses documented `provider.options` prompts for OpenAI/Groq model families; unsupported families omit hints rather than sending an ignored top-level `prompt`. Settings → Dictionary… manages searchable vocabulary and optional “heard as → write as” replacements. Hints preserve creation order, remove duplicates, and are limited to 50 terms, 64 characters each, and 1,024 characters total. Replacements run after cleanup using case-insensitive whole-word matching; longer matching phrases win, and replacements do not cascade.
 
 ## Code map and M2 seams
 
 - `Hotkey/`: pure `HotkeyGesture` timing reducer, with `HotkeyMonitor` adapting CGEventTap events and a monotonic timer.
 - `Audio/`: `AudioRecording` and `AudioRecorder`; capture writes on a serial queue with a stop barrier before upload.
-- `Transcription/`: `TranscriptionEngine`, request builder/decoder, OpenRouter transport and model discovery. API keys use the shared launch cache in `Settings/APIKeyStore` and private `FileAPIKeyStorage`.
+- `Transcription/`: live-recording lifecycle on `TranscriptionEngine`, Apple SpeechAnalyzer, asset management, injected selection/fallback, request builder/decoder, OpenRouter transport and protocol-backed model discovery/classification. API keys use the shared launch cache in `Settings/APIKeyStore` and private `FileAPIKeyStorage`.
 - `Cleanup/`: `CleanupEngine.clean(_:context:)` with app bundle ID, name, process ID, and hints. M1 uses `PassthroughCleanupEngine`.
 - `Insertion/`: multi-item/type `PasteboardSnapshot` and `TextInserter`.
 - `Pipeline/`: injected dependencies, explicit idle → recording → transcribing → cleaning → inserting → idle/error states. Cancellation invalidates stale responses. `start(hints:)` supplies optional vocabulary to both engines. `onCompleted(DictationCompleted)` exposes raw/cleaned text, app context, and timestamp after successful insertion for M2 history.
@@ -119,7 +127,7 @@ LLM cleanup and per-app tone are owned by the separate M2a milestone.
 
 ## Verification
 
-Swift Testing also verifies synthetic 48 kHz stereo audio converts to a readable mono 16 kHz, 16-bit little-endian PCM WAV file with the expected byte size and `wav` request format. It covers the pipeline state sequence, duplicate input, captured app/hints, cancellation and late responses, shutdown during transcription and clipboard restoration (including previously cancelled work), error recovery, recording timeout, failed insertion, hotkey timing/locking, OpenRouter JSON and errors, and pasteboard item/type preservation and concurrent-copy protection. Tests use mocks and private pasteboards; they do not record audio or paste into your apps.
+Swift Testing verifies live input before release, stop-barrier tail delivery before finalization/cleanup, Apple-path release timing, missing-assets/unsupported-locale/error fallback, cancellation and fresh-session isolation, bounded-buffer failure, asset download/retry states, settings persistence, injected model classification, and `provider.sort` / `language` request bodies. Speech and cloud providers are mocked; tests never download models or call paid APIs. It also verifies synthetic 48 kHz stereo audio converts to a readable mono 16 kHz, 16-bit little-endian PCM WAV file with the expected byte size and `wav` request format. It covers the pipeline state sequence, duplicate input, captured app/hints, cancellation and late responses, shutdown during transcription and clipboard restoration (including previously cancelled work), error recovery, recording timeout, failed insertion, hotkey timing/locking, OpenRouter JSON and errors, and pasteboard item/type preservation and concurrent-copy protection. Tests use mocks and private pasteboards; they do not record audio or paste into your apps.
 
 API-key tests cover trimmed file round-trips, atomic replacement, `0600` file / `0700` directory permissions, empty-key deletion, cached read errors, failed saves, and exactly one persistence read across repeated transcription and cleanup requests, including live Save/Remove updates and unchanged missing-key errors.
 
@@ -134,6 +142,8 @@ Manual checklist (requires a person, real microphone, API key, and permissions):
 - [ ] Development-signed app retains Accessibility permission across rebuilds; no Dock icon.
 - [ ] First launch shows the checklist; all grants update live; denied/revoked permissions recover after restart.
 - [ ] Save/replace/remove the API key; refresh models; change models; toggle launch at login. After an ad-hoc rebuild, launch, open Settings, and dictate repeatedly: no API-key password or Keychain dialogs.
+- [ ] Download Apple assets; check progress, offline retry, and ready state. Test Auto and explicit language, missing assets, unsupported locale, and explicit cloud selection across relaunches.
+- [ ] Compare real-mic release→paste timing and on-device accuracy with `gpt-4o-mini-transcribe`, including names, short dictation, long speech, and the final syllable.
 - [ ] In TextEdit, hold Right Option and release: meter responds, pill keeps focus in TextEdit, transcript pastes.
 - [ ] A short tap does nothing; double-tap locks; another tap stops; all four presets work.
 - [ ] Esc cancels recording and in-flight transcription; no delayed text appears.

@@ -4,6 +4,7 @@ import SwiftData
 @testable import Utter
 
 @MainActor private final class MockRecorder: AudioRecording {
+    var onBuffer: AudioBufferHandler?
     var starts = 0
     var cancelled = false
     var startError: Error?

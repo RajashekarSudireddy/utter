@@ -45,7 +45,7 @@ struct CleanupSettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             if settings.engine == .onDevice {
-                Text(availability ?? "Available · Cleanup runs on this Mac. Transcription still uses OpenRouter.")
+                Text(availability ?? "Available · Cleanup runs on this Mac. Choose the transcription engine above.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Text(settings.engine == .off

@@ -92,6 +92,7 @@ struct DictationCompleted: Equatable, Sendable {
         guard var app = frontmostApp() else { fail("Focus an app with a text field before dictating."); return }
         app.hints = hints
         do {
+            recorder.onBuffer = transcription.beginRecording(hints: hints)
             try recorder.start()
             generation = UUID(); context = app; state = .recording
             transcription.prewarm()
@@ -99,7 +100,7 @@ struct DictationCompleted: Equatable, Sendable {
                 do { try await Task.sleep(for: maxDuration) } catch { return }
                 self?.stop()
             }
-        } catch { recorder.cancel(); fail(error.localizedDescription) }
+        } catch { recorder.cancel(); recorder.onBuffer = nil; transcription.cancelRecording(); fail(error.localizedDescription) }
     }
 
     func stop() {
@@ -107,7 +108,8 @@ struct DictationCompleted: Equatable, Sendable {
         limit?.cancel(); limit = nil
         let releasedAt = now()
         let url: URL
-        do { url = try recorder.stop() } catch { fail(error.localizedDescription); return }
+        do { url = try recorder.stop(); recorder.onBuffer = nil }
+        catch { recorder.onBuffer = nil; transcription.cancelRecording(); fail(error.localizedDescription); return }
         state = .transcribing
         let token = generation
         work[token] = Task { [weak self] in
@@ -175,7 +177,7 @@ struct DictationCompleted: Equatable, Sendable {
         generation = UUID()
         limit?.cancel(); limit = nil
         for task in work.values { task.cancel() }
-        recorder.cancel(); context = nil; state = .idle
+        recorder.cancel(); recorder.onBuffer = nil; transcription.cancelRecording(); context = nil; state = .idle
     }
     /// Normal termination must wait for audio deletion and any in-flight paste restoration.
     func shutdown() async {
