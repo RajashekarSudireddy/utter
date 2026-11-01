@@ -298,6 +298,7 @@ import Testing
     var conditionalRestores = 0
     var permissionRestores = 0
     func show(model: AppModel) { shows += 1; isOpen = true }
+    func suspend() { isOpen = false }
     func restoreIfNeeded() { conditionalRestores += 1 }
     func restoreAfterPermission() { permissionRestores += 1 }
 }

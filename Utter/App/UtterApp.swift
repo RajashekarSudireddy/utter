@@ -40,12 +40,23 @@ import SwiftUI
         guard NSClassFromString("XCTestCase") == nil,
               ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
         model.start()
+        #if DEBUG
+        if CommandLine.arguments.contains("--utter-debug-relaunch") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                self?.model.permissions.relaunch(setupStep: .permissions)
+            }
+        }
+        #endif
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         model.reopenMainWindow()
         return true
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if model.isRelaunching {
+            model.prepareForRelaunch()
+            if model.relaunchShutdownComplete { return .terminateNow }
+        }
         if termination == nil {
             termination = Task {
                 await model.shutdown()

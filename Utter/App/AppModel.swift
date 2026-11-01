@@ -20,7 +20,7 @@ struct RelaunchGate {
 @MainActor @Observable final class AppModel {
     let settings = AppSettings()
     let onboarding: OnboardingState
-    let permissions = PermissionManager()
+    let permissions: PermissionManager
     let apiKeyStore = APIKeyStore()
     let hotkey = HotkeyMonitor()
     let overlay = RecordingOverlay()
@@ -32,12 +32,19 @@ struct RelaunchGate {
     let pipeline: DictationPipeline
     let windowPolicy = WindowActivationCoordinator()
     private let setupPresenter: any SetupWindowPresenting
+    private let relaunchUI: any RelaunchUI
+    private(set) var isRelaunching = false
+    private(set) var relaunchShutdownComplete = false
+    private var restoreWindowAfterRelaunchFailure = false
     private var activeObserver: NSObjectProtocol?
     var section: MainSection = .home
     var settingsSection: SettingsSection = .general
     var showingSetup = false
 
-    init(setupPresenter: (any SetupWindowPresenting)? = nil, initialOnboarding: OnboardingState? = nil) {
+    init(setupPresenter: (any SetupWindowPresenting)? = nil, initialOnboarding: OnboardingState? = nil,
+         permissionManager: PermissionManager? = nil, relaunchUI: (any RelaunchUI)? = nil) {
+        self.permissions = permissionManager ?? PermissionManager()
+        self.relaunchUI = relaunchUI ?? AppKitRelaunchUI()
         self.onboarding = initialOnboarding ?? OnboardingState()
         self.setupPresenter = setupPresenter ?? SetupWindowPresenter(policy: windowPolicy)
         let session = URLSession.shared
@@ -99,11 +106,22 @@ struct RelaunchGate {
             if self.showingSetup { self.permissions.relaunch(setupStep: self.onboarding.step) }
             else { self.permissions.relaunchHome() }
         }
+        permissions.onWillRelaunch = { [weak self] in self?.prepareForRelaunch() }
+        permissions.onRelaunchOpened = { [weak self] in
+            guard let self else { return }
+            Task {
+                await self.shutdown()
+                self.relaunchShutdownComplete = true
+                self.relaunchUI.terminate()
+            }
+        }
+        permissions.onRelaunchFailed = { [weak self] in self?.recoverFromFailedRelaunch() }
         permissions.onMicrophoneRequestCompleted = { [weak self] in self?.setupPresenter.restoreAfterPermission() }
         activeObserver = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.permissions.refresh()
-                self?.setupPresenter.restoreIfNeeded()
+                guard let self, !self.isRelaunching else { return }
+                self.permissions.refresh()
+                self.setupPresenter.restoreIfNeeded()
             }
         }
         permissions.onRefresh = { [weak self] in
@@ -132,6 +150,7 @@ struct RelaunchGate {
         else { show(.home) }
     }
     func reopenMainWindow() {
+        guard !isRelaunching else { return }
         if setupPresenter.isOpen {
             setupPresenter.show(model: self)
         } else if let destination = onboarding.consumeRelaunchDestination() {
@@ -147,11 +166,13 @@ struct RelaunchGate {
     }
     func hotkeyChanged() { pipeline.cancel(); hotkey.preset = settings.hotkey }
     func showSetup(at step: OnboardingState.Step? = nil) {
+        guard !isRelaunching else { return }
         onboarding.reopen(at: step, permissionsReady: permissions.ready)
         showingSetup = true
         setupPresenter.show(model: self)
     }
     func show(_ section: MainSection, settings: SettingsSection? = nil) {
+        guard !isRelaunching else { return }
         if !onboarding.hasCompletedOnboarding { showSetup(); return }
         showingSetup = false
         self.section = section
@@ -160,9 +181,28 @@ struct RelaunchGate {
     }
     func finishSetup() { onboarding.complete(); showingSetup = false; section = .home }
     func showAbout() { show(.about) }
+    func prepareForRelaunch() {
+        guard !isRelaunching else { return }
+        isRelaunching = true
+        restoreWindowAfterRelaunchFailure = setupPresenter.isOpen
+        permissions.stop()
+        hotkey.stop()
+        setupPresenter.suspend()
+        overlay.suspend()
+        relaunchUI.hideWindows()
+    }
+    private func recoverFromFailedRelaunch() {
+        isRelaunching = false
+        overlay.resume()
+        if restoreWindowAfterRelaunchFailure { setupPresenter.show(model: self) }
+        permissions.start()
+    }
     func quit() { NSApp.terminate(nil) }
     func shutdown() async {
         if let activeObserver { NotificationCenter.default.removeObserver(activeObserver) }
+        permissions.onWillRelaunch = nil
+        permissions.onRelaunchOpened = nil
+        permissions.onRelaunchFailed = nil
         permissions.canAutoRelaunch = nil
         permissions.onAutoRelaunch = nil
         permissions.onMicrophoneRequestCompleted = nil
@@ -173,9 +213,23 @@ struct RelaunchGate {
     }
 }
 
+@MainActor protocol RelaunchUI {
+    func hideWindows()
+    func terminate()
+}
+
+@MainActor private struct AppKitRelaunchUI: RelaunchUI {
+    func hideWindows() {
+        NSApp.windows.forEach { $0.orderOut(nil) }
+        NSApp.setActivationPolicy(.accessory)
+    }
+    func terminate() { NSApp.terminate(nil) }
+}
+
 @MainActor protocol SetupWindowPresenting: AnyObject {
     var isOpen: Bool { get }
     func show(model: AppModel)
+    func suspend()
     func restoreIfNeeded()
     func restoreAfterPermission()
 }
@@ -220,6 +274,11 @@ struct RelaunchGate {
             self.focus.activateAndShow(window)
         }
         logger.notice("Setup presented; visible: \(self.window?.isVisible ?? false), active: \(self.focus.isActive)")
+    }
+    func suspend() {
+        isOpen = false
+        policy.close("main")
+        window?.orderOut(nil)
     }
     func restoreIfNeeded() {
         guard let window else { return }

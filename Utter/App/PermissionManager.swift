@@ -13,6 +13,10 @@ import Observation
     var onMicrophoneRequestCompleted: (() -> Void)?
     var canAutoRelaunch: (() -> Bool)?
     var onAutoRelaunch: (() -> Void)?
+    var onWillRelaunch: (() -> Void)?
+    var onRelaunchOpened: (() -> Void)?
+    var onRelaunchFailed: (() -> Void)?
+    private var relaunchInProgress = false
     private(set) var finishingSetup = false
     private var failedTapChecks = 0
     private var firstTapFailureAt: TimeInterval?
@@ -42,6 +46,7 @@ import Observation
     }
     func stop() { timer?.invalidate(); timer = nil }
     func refresh() {
+        guard !relaunchInProgress else { return }
         microphone = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         accessibility = system.accessibilityGranted()
         let wasGranted = inputMonitoring
@@ -88,8 +93,21 @@ import Observation
             system.open(url)
         }
     }
-    func relaunch(setupStep: OnboardingState.Step) { system.relaunch(destination: .setup(setupStep)) }
-    func relaunchHome() { system.relaunch(destination: .home) }
+    func relaunch(setupStep: OnboardingState.Step) { relaunch(destination: .setup(setupStep)) }
+    func relaunchHome() { relaunch(destination: .home) }
+    private func relaunch(destination: OnboardingState.RelaunchDestination) {
+        guard !relaunchInProgress else { return }
+        relaunchInProgress = true
+        onWillRelaunch?()
+        system.relaunch(destination: destination, onSuccess: { [weak self] in
+            self?.onRelaunchOpened?()
+        }, onFailure: { [weak self] in
+            guard let self else { return }
+            self.relaunchInProgress = false
+            self.defaults.removeObject(forKey: self.autoRelaunchKey)
+            self.onRelaunchFailed?()
+        })
+    }
 }
 
 @MainActor protocol PermissionSystem {
@@ -98,7 +116,7 @@ import Observation
     func requestAccessibility()
     func requestInputMonitoring()
     func open(_ url: URL)
-    func relaunch(destination: OnboardingState.RelaunchDestination)
+    func relaunch(destination: OnboardingState.RelaunchDestination, onSuccess: @escaping @MainActor () -> Void, onFailure: @escaping @MainActor () -> Void)
 }
 
 @MainActor private struct AppKitPermissionSystem: PermissionSystem {
@@ -110,7 +128,7 @@ import Observation
     }
     func requestInputMonitoring() { _ = CGRequestListenEventAccess() }
     func open(_ url: URL) { NSWorkspace.shared.open(url) }
-    func relaunch(destination: OnboardingState.RelaunchDestination) {
+    func relaunch(destination: OnboardingState.RelaunchDestination, onSuccess: @escaping @MainActor () -> Void, onFailure: @escaping @MainActor () -> Void) {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.createsNewApplicationInstance = true
         switch destination {
@@ -119,8 +137,8 @@ import Observation
         }
         NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { app, _ in
             DispatchQueue.main.async {
-                guard app != nil else { OnboardingState.clearRelaunchStep(); return }
-                NSApp.terminate(nil)
+                guard app != nil else { OnboardingState.clearRelaunchStep(); onFailure(); return }
+                onSuccess()
             }
         }
     }

@@ -1,8 +1,55 @@
+import AppKit
 import Foundation
 import Testing
 @testable import Utter
 
 @MainActor struct PermissionManagerTests {
+    @Test func relaunchHidesBeforeOpeningAndNeverReshowsDuringShutdown() async throws {
+        let name = "utter-relaunch-order-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let events = RelaunchEvents()
+        let system = TestPermissionSystem()
+        system.onOpen = { events.values.append("open") }
+        let permissions = PermissionManager(system: system, defaults: defaults)
+        let presenter = RelaunchTestPresenter(events: events)
+        let model = AppModel(setupPresenter: presenter, permissionManager: permissions, relaunchUI: RelaunchTestUI(events: events))
+        model.showSetup(at: .permissions)
+        events.values.removeAll()
+        permissions.relaunch(setupStep: .permissions)
+        #expect(events.values == ["suspend", "hide", "open"])
+        #expect(model.isRelaunching && !presenter.isOpen)
+        model.reopenMainWindow()
+        model.showSetup()
+        model.show(.home)
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+        permissions.onMicrophoneRequestCompleted?()
+        permissions.relaunch(setupStep: .permissions)
+        system.completeOpen?()
+        for _ in 0..<100 where !model.relaunchShutdownComplete { await Task.yield() }
+        #expect(model.relaunchShutdownComplete)
+        #expect(events.values == ["suspend", "hide", "open", "terminate"])
+    }
+
+    @Test func failedReplacementRestoresPriorWindow() async throws {
+        let name = "utter-relaunch-failure-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let events = RelaunchEvents()
+        let system = TestPermissionSystem()
+        system.onOpen = { events.values.append("open") }
+        let permissions = PermissionManager(system: system, defaults: defaults)
+        let presenter = RelaunchTestPresenter(events: events)
+        let model = AppModel(setupPresenter: presenter, permissionManager: permissions, relaunchUI: RelaunchTestUI(events: events))
+        model.showSetup(at: .permissions)
+        events.values.removeAll()
+        permissions.relaunch(setupStep: .permissions)
+        system.failOpen?()
+        #expect(!model.isRelaunching && presenter.isOpen)
+        #expect(events.values == ["suspend", "hide", "open", "show"])
+        await model.shutdown()
+    }
+
     @Test func retriesTapThenRelaunchesOnceAndNeverDuringRecording() throws {
         let name = "utter-auto-relaunch-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: name))
@@ -174,12 +221,34 @@ import Testing
     var accessibilityRequests = 0
     var urls: [URL] = []
     var relaunchStep: OnboardingState.Step?
+    var onOpen: (() -> Void)?
+    var failOpen: (@MainActor () -> Void)?
+    var completeOpen: (@MainActor () -> Void)?
     func accessibilityGranted() -> Bool { accessibilityIsGranted }
     func inputMonitoringGranted() -> Bool { inputGranted }
     func requestAccessibility() { accessibilityRequests += 1 }
     func requestInputMonitoring() { inputRequests += 1 }
     func open(_ url: URL) { urls.append(url) }
-    func relaunch(destination: OnboardingState.RelaunchDestination) {
+    func relaunch(destination: OnboardingState.RelaunchDestination, onSuccess: @escaping @MainActor () -> Void, onFailure: @escaping @MainActor () -> Void) {
+        onOpen?()
+        failOpen = onFailure
+        completeOpen = onSuccess
         if case .setup(let step) = destination { relaunchStep = step }
     }
+}
+
+@MainActor private final class RelaunchEvents { var values: [String] = [] }
+@MainActor private struct RelaunchTestUI: RelaunchUI {
+    let events: RelaunchEvents
+    func hideWindows() { events.values.append("hide") }
+    func terminate() { events.values.append("terminate") }
+}
+@MainActor private final class RelaunchTestPresenter: SetupWindowPresenting {
+    let events: RelaunchEvents
+    var isOpen = false
+    init(events: RelaunchEvents) { self.events = events }
+    func show(model: AppModel) { isOpen = true; events.values.append("show") }
+    func suspend() { isOpen = false; events.values.append("suspend") }
+    func restoreIfNeeded() { if isOpen { events.values.append("restore") } }
+    func restoreAfterPermission() { if isOpen { events.values.append("restore") } }
 }
