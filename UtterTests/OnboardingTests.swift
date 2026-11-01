@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import Utter
@@ -65,6 +66,23 @@ import Testing
         #expect(presenter.restores == 0)
     }
 
+    @Test func activationUsesConditionalRecovery() async {
+        let presenter = TestSetupPresenter()
+        let model = AppModel(setupPresenter: presenter)
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+        #expect(presenter.conditionalRestores == 1)
+        #expect(presenter.restores == 0)
+        await model.shutdown()
+    }
+
+    @Test func setupRecoveryDoesNotOverrideSelectedWindow() {
+        #expect(!SetupWindowPresenter.needsRecovery(isOpen: true, isVisible: true, hasOtherVisibleWindow: true))
+        #expect(!SetupWindowPresenter.needsRecovery(isOpen: true, isVisible: false, hasOtherVisibleWindow: true))
+        #expect(!SetupWindowPresenter.needsRecovery(isOpen: true, isVisible: true, hasOtherVisibleWindow: false))
+        #expect(!SetupWindowPresenter.needsRecovery(isOpen: false, isVisible: false, hasOtherVisibleWindow: false))
+        #expect(SetupWindowPresenter.needsRecovery(isOpen: true, isVisible: false, hasOtherVisibleWindow: false))
+    }
+
     @Test(arguments: [false, true]) func freshDefaultsNeedNoKey(appleIntelligenceAvailable: Bool) throws {
         let name = "utter-defaults-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: name))
@@ -109,6 +127,8 @@ import Testing
 @MainActor private final class TestSetupPresenter: SetupWindowPresenting {
     var shows = 0
     var restores = 0
+    var conditionalRestores = 0
     func show(model: AppModel) { shows += 1 }
     func restore() { restores += 1 }
+    func restoreIfNeeded() { conditionalRestores += 1 }
 }

@@ -72,7 +72,7 @@ import SwiftUI
         activeObserver = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.permissions.refresh()
-                self?.setupPresenter.restore()
+                self?.setupPresenter.restoreIfNeeded()
             }
         }
         permissions.onRefresh = { [weak self] in
@@ -122,6 +122,7 @@ import SwiftUI
 @MainActor protocol SetupWindowPresenting: AnyObject {
     func show(model: AppModel)
     func restore()
+    func restoreIfNeeded()
 }
 
 @MainActor final class SetupWindowPresenter: NSObject, SetupWindowPresenting, NSWindowDelegate {
@@ -158,6 +159,15 @@ import SwiftUI
         logger.info("Restoring Setup")
         NSApp.activate()
         window?.makeKeyAndOrderFront(nil)
+    }
+    func restoreIfNeeded() {
+        guard let window, Self.needsRecovery(isOpen: isOpen, isVisible: window.isVisible,
+                                              hasOtherVisibleWindow: NSApp.windows.contains { $0 !== window && $0.isVisible && $0.canBecomeKey }) else { return }
+        logger.info("Recovering ordered-out Setup")
+        window.makeKeyAndOrderFront(nil)
+    }
+    static func needsRecovery(isOpen: Bool, isVisible: Bool, hasOtherVisibleWindow: Bool) -> Bool {
+        isOpen && !isVisible && !hasOtherVisibleWindow
     }
     func windowWillClose(_ notification: Notification) {
         isOpen = false
