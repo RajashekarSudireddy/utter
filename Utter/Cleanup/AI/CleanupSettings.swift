@@ -22,8 +22,8 @@ enum CleanupSelection: String, CaseIterable, Identifiable {
         didSet { defaults.set(toneOverrides.mapValues(\.rawValue), forKey: "cleanup.toneOverrides") }
     }
 
-    func takeMissingKeyNotice() -> String? {
-        guard !defaults.bool(forKey: "hasShownMissingCleanupKeyNotice") else { return nil }
+    func takeMissingKeyNotice(for status: CleanupStatus) -> String? {
+        guard status == .missingKey, !defaults.bool(forKey: "hasShownMissingCleanupKeyNotice") else { return nil }
         defaults.set(true, forKey: "hasShownMissingCleanupKeyNotice")
         return "Add an OpenRouter key in Settings for AI cleanup"
     }

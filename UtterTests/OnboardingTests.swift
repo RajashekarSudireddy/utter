@@ -49,13 +49,25 @@ import Testing
         #expect(restored.cleanup.engine == .openRouter)
     }
 
+    @Test(arguments: [CleanupStatus.ok, .timedOut, .failed, .shortTranscript, .disabled])
+    func otherCleanupStatusesDoNotConsumeMissingKeyNotice(status: CleanupStatus) throws {
+        let name = "utter-key-notice-status-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let settings = CleanupSettings(defaults: defaults)
+        #expect(settings.takeMissingKeyNotice(for: status) == nil)
+        #expect(!defaults.bool(forKey: "hasShownMissingCleanupKeyNotice"))
+        #expect(settings.takeMissingKeyNotice(for: .missingKey) == "Add an OpenRouter key in Settings for AI cleanup")
+        #expect(settings.takeMissingKeyNotice(for: .missingKey) == nil)
+    }
+
     @Test func missingKeyNoticeIsShownOnceAcrossLaunches() throws {
         let name = "utter-key-notice-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
         let settings = CleanupSettings(defaults: defaults)
-        #expect(settings.takeMissingKeyNotice() == "Add an OpenRouter key in Settings for AI cleanup")
-        #expect(settings.takeMissingKeyNotice() == nil)
-        #expect(CleanupSettings(defaults: defaults).takeMissingKeyNotice() == nil)
+        #expect(settings.takeMissingKeyNotice(for: .missingKey) == "Add an OpenRouter key in Settings for AI cleanup")
+        #expect(settings.takeMissingKeyNotice(for: .missingKey) == nil)
+        #expect(CleanupSettings(defaults: defaults).takeMissingKeyNotice(for: .missingKey) == nil)
     }
 }
