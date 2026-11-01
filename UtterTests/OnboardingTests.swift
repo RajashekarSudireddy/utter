@@ -62,14 +62,17 @@ import Testing
         defer { defaults.removePersistentDomain(forName: name) }
         let onboarding = OnboardingState(defaults: defaults)
         onboarding.complete()
+        OnboardingState.saveRelaunchStep(.permissions, defaults: defaults)
+        let restored = OnboardingState(defaults: try #require(UserDefaults(suiteName: name)))
         let presenter = TestSetupPresenter()
-        let model = AppModel(setupPresenter: presenter, initialOnboarding: onboarding)
-        model.presentInitialSetup(arguments: [OnboardingState.relaunchArgument(for: .permissions)], permissionsReady: true)
+        let model = AppModel(setupPresenter: presenter, initialOnboarding: restored)
+        model.presentInitialSetup(permissionsReady: true)
         #expect(presenter.shows == 1)
-        #expect(onboarding.step == .permissions)
+        #expect(restored.step == .permissions)
+        model.presentInitialSetup(permissionsReady: true)
+        #expect(presenter.shows == 1)
+        #expect(restored.consumeRelaunchStep() == nil)
         await model.shutdown()
-        #expect(OnboardingState.relaunchStep(arguments: ["--utter-setup-step=999"]) == nil)
-        #expect(OnboardingState.relaunchStep(arguments: []) == nil)
     }
 
     @Test func permissionRefreshDoesNotPresentOrReplaceSetup() {

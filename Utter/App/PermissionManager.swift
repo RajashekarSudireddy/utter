@@ -71,10 +71,12 @@ import Observation
     func relaunch(setupStep: OnboardingState.Step) {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.createsNewApplicationInstance = true
-        configuration.arguments = [OnboardingState.relaunchArgument(for: setupStep)]
+        OnboardingState.saveRelaunchStep(setupStep)
         NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { app, _ in
-            guard app != nil else { return }
-            DispatchQueue.main.async { NSApp.terminate(nil) }
+            DispatchQueue.main.async {
+                guard app != nil else { OnboardingState.clearRelaunchStep(); return }
+                NSApp.terminate(nil)
+            }
         }
     }
 }

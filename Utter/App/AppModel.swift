@@ -88,13 +88,13 @@ import SwiftUI
             return hotkey.start()
         }
     }
-    func start(arguments: [String] = ProcessInfo.processInfo.arguments) {
+    func start() {
         do { try personalData.prune() } catch { personalData.errorMessage = error.localizedDescription }
         permissions.start()
-        presentInitialSetup(arguments: arguments, permissionsReady: permissions.ready)
+        presentInitialSetup(permissionsReady: permissions.ready)
     }
-    func presentInitialSetup(arguments: [String], permissionsReady: Bool) {
-        if let step = OnboardingState.relaunchStep(arguments: arguments) { showSetup(at: step) }
+    func presentInitialSetup(permissionsReady: Bool) {
+        if let step = onboarding.consumeRelaunchStep() { showSetup(at: step) }
         else if !onboarding.hasCompletedOnboarding { showSetup() }
         else if !permissionsReady { showSetup(at: .permissions) }
     }
