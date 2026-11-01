@@ -68,7 +68,7 @@ import SwiftUI
         transcription.onNotice = { [weak self] in self?.overlay.model.transcriptionNotice = $0 }
         overlay.model.dismiss = { [weak self] in self?.pipeline.dismissError() }
         recorder.onLevel = { [weak self] in self?.overlay.model.level = $0 }
-        permissions.onMicrophoneRequestCompleted = { [weak self] in self?.setupPresenter.restore() }
+        permissions.onMicrophoneRequestCompleted = { [weak self] in self?.setupPresenter.restoreIfNeeded() }
         activeObserver = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.permissions.refresh()
@@ -121,17 +121,18 @@ import SwiftUI
 
 @MainActor protocol SetupWindowPresenting: AnyObject {
     func show(model: AppModel)
-    func restore()
     func restoreIfNeeded()
 }
 
 @MainActor final class SetupWindowPresenter: NSObject, SetupWindowPresenting, NSWindowDelegate {
     private let logger = Logger(subsystem: "com.rajashekar.utter", category: "setup")
+    private let focus: any SetupWindowFocus
     private var window: NSWindow?
     private var isOpen = false
     private var deactivateObserver: NSObjectProtocol?
 
-    override init() {
+    init(focus: (any SetupWindowFocus)? = nil) {
+        self.focus = focus ?? AppKitSetupWindowFocus()
         super.init()
         deactivateObserver = NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.logger.info("Application deactivated while Setup is open: \(self?.isOpen ?? false)") }
@@ -154,20 +155,13 @@ import SwiftUI
         NSApp.activate()
         window?.makeKeyAndOrderFront(nil)
     }
-    func restore() {
-        guard isOpen else { return }
-        logger.info("Restoring Setup")
-        NSApp.activate()
-        window?.makeKeyAndOrderFront(nil)
-    }
     func restoreIfNeeded() {
-        guard let window, Self.needsRecovery(isOpen: isOpen, isVisible: window.isVisible,
-                                              hasOtherVisibleWindow: NSApp.windows.contains { $0 !== window && $0.isVisible && $0.canBecomeKey }) else { return }
-        logger.info("Recovering ordered-out Setup")
-        window.makeKeyAndOrderFront(nil)
+        guard let window else { return }
+        Self.recoverIfNeeded(window: window, isOpen: isOpen, focus: focus)
     }
-    static func needsRecovery(isOpen: Bool, isVisible: Bool, hasOtherVisibleWindow: Bool) -> Bool {
-        isOpen && !isVisible && !hasOtherVisibleWindow
+    static func recoverIfNeeded(window: NSWindow, isOpen: Bool, focus: any SetupWindowFocus) {
+        guard isOpen, focus.isActive, !window.isVisible, !focus.hasOtherVisibleWindow(than: window) else { return }
+        focus.recover(window)
     }
     func windowWillClose(_ notification: Notification) {
         isOpen = false
@@ -176,4 +170,18 @@ import SwiftUI
     deinit {
         if let deactivateObserver { NotificationCenter.default.removeObserver(deactivateObserver) }
     }
+}
+
+@MainActor protocol SetupWindowFocus {
+    var isActive: Bool { get }
+    func hasOtherVisibleWindow(than window: NSWindow) -> Bool
+    func recover(_ window: NSWindow)
+}
+
+@MainActor private struct AppKitSetupWindowFocus: SetupWindowFocus {
+    var isActive: Bool { NSApp.isActive }
+    func hasOtherVisibleWindow(than window: NSWindow) -> Bool {
+        NSApp.windows.contains { $0 !== window && $0.isVisible && $0.canBecomeKey }
+    }
+    func recover(_ window: NSWindow) { window.makeKeyAndOrderFront(nil) }
 }

@@ -63,7 +63,7 @@ import Testing
         #expect(presenter.shows == 1)
         model.permissions.refresh()
         #expect(presenter.shows == 1)
-        #expect(presenter.restores == 0)
+        #expect(presenter.conditionalRestores == 0)
     }
 
     @Test func activationUsesConditionalRecovery() async {
@@ -71,16 +71,32 @@ import Testing
         let model = AppModel(setupPresenter: presenter)
         NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
         #expect(presenter.conditionalRestores == 1)
-        #expect(presenter.restores == 0)
         await model.shutdown()
     }
 
-    @Test func setupRecoveryDoesNotOverrideSelectedWindow() {
-        #expect(!SetupWindowPresenter.needsRecovery(isOpen: true, isVisible: true, hasOtherVisibleWindow: true))
-        #expect(!SetupWindowPresenter.needsRecovery(isOpen: true, isVisible: false, hasOtherVisibleWindow: true))
-        #expect(!SetupWindowPresenter.needsRecovery(isOpen: true, isVisible: true, hasOtherVisibleWindow: false))
-        #expect(!SetupWindowPresenter.needsRecovery(isOpen: false, isVisible: false, hasOtherVisibleWindow: false))
-        #expect(SetupWindowPresenter.needsRecovery(isOpen: true, isVisible: false, hasOtherVisibleWindow: false))
+    @Test func microphoneCompletionUsesConditionalRecovery() async {
+        let presenter = TestSetupPresenter()
+        let model = AppModel(setupPresenter: presenter)
+        model.permissions.onMicrophoneRequestCompleted?()
+        #expect(presenter.conditionalRestores == 1)
+        await model.shutdown()
+    }
+
+    @Test func setupRecoveryRespectsApplicationAndWindowFocus() {
+        let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 100, height: 100),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        let focus = TestSetupWindowFocus()
+        SetupWindowPresenter.recoverIfNeeded(window: window, isOpen: true, focus: focus)
+        #expect(focus.recoveries == 0)
+        focus.isActive = true
+        focus.hasOtherWindow = true
+        SetupWindowPresenter.recoverIfNeeded(window: window, isOpen: true, focus: focus)
+        #expect(focus.recoveries == 0)
+        focus.hasOtherWindow = false
+        SetupWindowPresenter.recoverIfNeeded(window: window, isOpen: false, focus: focus)
+        #expect(focus.recoveries == 0)
+        SetupWindowPresenter.recoverIfNeeded(window: window, isOpen: true, focus: focus)
+        #expect(focus.recoveries == 1)
     }
 
     @Test(arguments: [false, true]) func freshDefaultsNeedNoKey(appleIntelligenceAvailable: Bool) throws {
@@ -126,9 +142,15 @@ import Testing
 
 @MainActor private final class TestSetupPresenter: SetupWindowPresenting {
     var shows = 0
-    var restores = 0
     var conditionalRestores = 0
     func show(model: AppModel) { shows += 1 }
-    func restore() { restores += 1 }
     func restoreIfNeeded() { conditionalRestores += 1 }
+}
+
+@MainActor private final class TestSetupWindowFocus: SetupWindowFocus {
+    var isActive = false
+    var hasOtherWindow = false
+    var recoveries = 0
+    func hasOtherVisibleWindow(than window: NSWindow) -> Bool { hasOtherWindow }
+    func recover(_ window: NSWindow) { recoveries += 1 }
 }
