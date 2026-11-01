@@ -1,0 +1,31 @@
+name: Feature request
+description: Suggest an improvement to Utter.
+title: "[Feature]: "
+body:
+  - type: markdown
+    attributes:
+      value: Please search existing requests first. Use made-up examples rather than private dictation or credentials.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve?
+      description: Describe the task you are trying to complete and who it would help.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe how you would use it in Utter.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives or workarounds
+      description: What have you tried, and what is missing?
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Optional mockups, target apps, or examples. Remove private information before sharing.

@@ -1,0 +1,80 @@
+name: Bug report
+description: Report a reproducible problem with Utter.
+title: "[Bug]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please search existing issues first. Do not post keys, private transcripts, or personal databases.
+        For vulnerabilities, follow [SECURITY.md](https://github.com/RajashekarSudireddy/utter/blob/main/SECURITY.md).
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version and Mac model
+      placeholder: "macOS 26.x, MacBook Air M2"
+    validations:
+      required: true
+  - type: input
+    id: utter-version
+    attributes:
+      label: Utter version or source commit
+      description: Include whether you installed a DMG or built from source.
+    validations:
+      required: true
+  - type: dropdown
+    id: stt-engine
+    attributes:
+      label: STT engine
+      options:
+        - On-device (Apple, live)
+        - OpenRouter (cloud)
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: stt-details
+    attributes:
+      label: Transcription model, language, and fallback
+      description: Include the cloud model ID, language, whether cloud live transcription is enabled, and any Apple fallback notice.
+  - type: dropdown
+    id: cleanup-engine
+    attributes:
+      label: Cleanup engine
+      options:
+        - Off (pass-through)
+        - OpenRouter
+        - On-device (Apple Intelligence)
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: cleanup-model
+    attributes:
+      label: Cleanup model
+      description: Copy the model ID from Settings if using OpenRouter; otherwise enter N/A.
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include the target app, selected hotkey, and whether this began after an update. Use made-up dictation text.
+      placeholder: |
+        1. Open…
+        2. Hold…
+        3. Observe…
+    validations:
+      required: true
+  - type: textarea
+    id: expected-actual
+    attributes:
+      label: Expected and actual behavior
+      description: Include error messages and relevant permission states.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs (optional)
+      description: |
+        Run `log stream --predicate 'subsystem == "com.rajashekar.utter"'` in Terminal, reproduce, then press Control-C.
+        Review and redact private information before posting. Never upload openrouter-key or PersonalData.store.
+      render: text
