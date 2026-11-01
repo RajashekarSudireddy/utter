@@ -5,7 +5,7 @@ struct PermissionsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             Label("Welcome to Utter", systemImage: "waveform").font(.title2.weight(.semibold))
-            Text("Allow these permissions to dictate into the app you’re using. Utter sends recordings to OpenRouter only after you stop.")
+            Text("Allow these permissions to dictate into the app you’re using. Choose Apple live speech or OpenRouter cloud transcription in Settings.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             permission("Microphone", detail: "Capture your voice while recording.", granted: permissions.microphone,
                        request: permissions.requestMicrophone, pane: "Privacy_Microphone")
@@ -16,7 +16,7 @@ struct PermissionsView: View {
             permission("Input Monitoring", detail: "Observe the global dictation hotkey.", granted: permissions.inputMonitoring,
                        request: permissions.requestInputMonitoring, pane: "Privacy_ListenEvent")
             if permissions.ready {
-                Label("Ready. Add an OpenRouter key in Settings, then hold Right Option to dictate.", systemImage: "checkmark.circle.fill")
+                Label("Ready. Set up transcription in Settings, then hold Right Option to dictate.", systemImage: "checkmark.circle.fill")
                     .foregroundStyle(.green).fixedSize(horizontal: false, vertical: true)
             } else {
                 Text("After changing permissions, macOS may require you to quit and reopen Utter. Status updates automatically.")

@@ -20,12 +20,24 @@ struct OpenRouterTests {
         let options = try #require(provider["options"] as? [String: [String: String]])
         #expect(options["openai"]?["prompt"] == "Expected vocabulary: Utter, SwiftData")
         #expect(body["prompt"] == nil)
+        #expect(body["language"] == nil)
     }
     @Test func absentHintsAreOmitted() throws {
         let request = try OpenRouterRequestBuilder.transcription(audio: Data(), format: "wav", model: "other/model", key: "key", hints: nil)
         let data = try #require(request.httpBody)
         let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
         #expect(body["provider"] == nil)
+    }
+    @Test func languageIsSentAlongsideProviderHintsWithoutUnsupportedRouting() throws {
+        let request = try OpenRouterRequestBuilder.transcription(audio: Data(), format: "wav",
+            model: "openai/gpt-4o-mini-transcribe", key: "key", hints: ["Utter"], language: "en")
+        let data = try #require(request.httpBody)
+        let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(body["language"] as? String == "en")
+        let provider = try #require(body["provider"] as? [String: Any])
+        #expect(provider["options"] != nil)
+        #expect(provider["sort"] == nil)
+        #expect(body["stream"] == nil)
     }
     @Test func noKeyHasActionableError() {
         #expect(throws: (any Error).self) {

@@ -1,6 +1,8 @@
 import AVFoundation
 
 @MainActor protocol AudioRecording: AnyObject {
+    /// Buffers may be retained by the receiver. stop() waits for the final callback.
+    var onBuffer: AudioBufferHandler? { get set }
     func start() throws
     func stop() throws -> URL
     func cancel()
@@ -15,9 +17,11 @@ final class AudioWriter: @unchecked Sendable {
     private let format: AVAudioFormat
     private var failure: Error?
     var onLevel: ((Float) -> Void)?
+    let onBuffer: AudioBufferHandler?
 
-    init(input: AVAudioFormat, url: URL) throws {
+    init(input: AVAudioFormat, url: URL, onBuffer: AudioBufferHandler? = nil) throws {
         self.url = url
+        self.onBuffer = onBuffer
         guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false),
               let converter = AVAudioConverter(from: input, to: format) else {
             throw UtterError.message("This microphone's audio format is not supported.")
@@ -54,6 +58,7 @@ final class AudioWriter: @unchecked Sendable {
             do {
                 if output.frameLength > 0 {
                     try file.write(from: output)
+                    onBuffer?(output)
                     if let samples = output.floatChannelData?[0] {
                         let count = Int(output.frameLength)
                         var sum: Float = 0
@@ -69,16 +74,17 @@ final class AudioWriter: @unchecked Sendable {
             defer { file = nil }
             if let failure { throw failure }
             // Drain the resampler so the final syllable is not truncated.
-            guard let file, let tail = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 2048) else { return }
+            guard let file else { return }
             var status: AVAudioConverterOutputStatus = .haveData
             while status == .haveData {
+                guard let tail = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 2048) else { return }
                 var error: NSError?
                 status = converter.convert(to: tail, error: &error) { _, inputStatus in
                     inputStatus.pointee = .endOfStream
                     return nil
                 }
                 if let error { throw error }
-                if tail.frameLength > 0 { try file.write(from: tail) }
+                if tail.frameLength > 0 { try file.write(from: tail); onBuffer?(tail) }
             }
         }
     }
@@ -88,6 +94,7 @@ final class AudioWriter: @unchecked Sendable {
     private let engine = AVAudioEngine()
     private var writer: AudioWriter?
     var onLevel: ((Float) -> Void)?
+    var onBuffer: AudioBufferHandler?
 
     func start() throws {
         guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
@@ -99,7 +106,7 @@ final class AudioWriter: @unchecked Sendable {
         guard format.sampleRate > 0, format.channelCount > 0 else { throw UtterError.message("No microphone is available.") }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("utter-\(UUID().uuidString).wav")
         let writer: AudioWriter
-        do { writer = try AudioWriter(input: format, url: url) }
+        do { writer = try AudioWriter(input: format, url: url, onBuffer: onBuffer) }
         catch { try? FileManager.default.removeItem(at: url); throw error }
         writer.onLevel = { [weak self] level in Task { @MainActor in self?.onLevel?(level) } }
         self.writer = writer

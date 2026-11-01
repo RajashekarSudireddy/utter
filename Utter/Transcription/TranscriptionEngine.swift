@@ -1,11 +1,18 @@
 import Foundation
+import AVFoundation
+
+typealias AudioBufferHandler = @Sendable (AVAudioPCMBuffer) -> Void
 
 @MainActor protocol TranscriptionEngine {
     func transcribe(audioURL: URL, hints: [String]?) async throws -> String
     func prewarm()
+    func beginRecording(hints: [String]) -> AudioBufferHandler?
+    func cancelRecording()
 }
 extension TranscriptionEngine {
     func prewarm() {}
+    func beginRecording(hints: [String]) -> AudioBufferHandler? { nil }
+    func cancelRecording() {}
 }
 
 enum UtterError: LocalizedError {
@@ -18,13 +25,26 @@ struct STTModel: Decodable, Identifiable, Hashable {
     let name: String
 }
 
+protocol STTModelCatalog {
+    func models() async throws -> [STTModel]
+    func isSlow(_ model: STTModel) -> Bool
+}
+
+struct OpenRouterSTTModelCatalog: STTModelCatalog {
+    static let recommendedIDs = ["openai/gpt-4o-mini-transcribe", "deepgram/nova-3"]
+    func models() async throws -> [STTModel] { try await OpenRouterTranscriptionEngine.models() }
+    func isSlow(_ model: STTModel) -> Bool {
+        ["microsoft/mai-transcribe-2", "meta/muse-voice-transcribe-1.0", "openai/whisper-large-v3-turbo"].contains(model.id)
+    }
+}
+
 struct OpenRouterErrorResponse: Decodable {
     let error: APIError
     struct APIError: Decodable { let message: String? }
 }
 
 struct OpenRouterRequestBuilder {
-    static func transcription(audio: Data, format: String, model: String, key: String, hints: [String]?) throws -> URLRequest {
+    static func transcription(audio: Data, format: String, model: String, key: String, hints: [String]?, language: String? = nil) throws -> URLRequest {
         guard !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw UtterError.message("Add your OpenRouter API key in Settings.")
         }
@@ -32,6 +52,7 @@ struct OpenRouterRequestBuilder {
             "model": model, "input_audio": ["data": audio.base64EncodedString(), "format": format],
             "response_format": "json"
         ]
+        if let language, !language.isEmpty { body["language"] = language }
         let hints = DictionaryHints.bounded(hints ?? [])
         if !hints.isEmpty {
             let prompt = "Expected vocabulary: " + hints.joined(separator: ", ")
@@ -88,7 +109,7 @@ struct OpenRouterRequestBuilder {
     func transcribe(audioURL: URL, hints: [String]?) async throws -> String {
         let request = try OpenRouterRequestBuilder.transcription(
             audio: Data(contentsOf: audioURL), format: audioURL.pathExtension,
-            model: settings.sttModel, key: apiKeyStore.read(), hints: hints)
+            model: settings.sttModel, key: apiKeyStore.read(), hints: hints, language: settings.sttLanguage)
         do {
             let (data, response) = try await session.data(for: request)
             guard let response = response as? HTTPURLResponse else { throw UtterError.message("No response from OpenRouter.") }

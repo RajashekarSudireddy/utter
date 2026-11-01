@@ -7,6 +7,7 @@ import Observation
     var level: Float = 0
     var locked = false
     var notice: String?
+    var transcriptionNotice: String?
     var dismiss: (() -> Void)?
 }
 
@@ -21,7 +22,7 @@ private final class OverlayPanel: NSPanel {
     private let panel: NSPanel
     private var noticeTask: Task<Void, Never>?
     init() {
-        panel = OverlayPanel(contentRect: .init(x: 0, y: 0, width: 420, height: 92),
+        panel = OverlayPanel(contentRect: .init(x: 0, y: 0, width: 460, height: 150),
                              styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.isFloatingPanel = true
         panel.level = .floating
@@ -34,6 +35,7 @@ private final class OverlayPanel: NSPanel {
         noticeTask?.cancel(); noticeTask = nil
         model.notice = nil
         model.state = state
+        if state == .recording { model.transcriptionNotice = nil }
         if state == .idle { panel.orderOut(nil); return }
         presentPanel()
     }
@@ -59,7 +61,8 @@ private final class OverlayPanel: NSPanel {
 private struct OverlayView: View {
     let model: OverlayModel
     var body: some View {
-        HStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: 8) {
+          HStack(spacing: 12) {
             if let notice = model.notice {
                 Image(systemName: "text.bubble")
                 Text(notice).font(.callout).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.updatesFrequently)
@@ -79,6 +82,11 @@ private struct OverlayView: View {
                 ProgressView().controlSize(.small)
                 Text(model.state.label).font(.callout)
             }
+          }
+          if let notice = model.transcriptionNotice, model.state != .idle {
+              Text(notice).font(.caption).foregroundStyle(.secondary)
+                  .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.updatesFrequently)
+          }
         }
         .padding(.horizontal, 20).padding(.vertical, 14)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24))

@@ -49,6 +49,7 @@ struct OpenRouterCleanupRequestBuilder {
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "model": model, "temperature": 0, "stream": false,
             "reasoning": ["enabled": false],
+            "provider": ["sort": "latency"],
             // Conservative UTF-8 token estimate; allow 2× plus headroom for punctuation and tone.
             "max_tokens": min(16_384, estimatedInputTokens * 2 + 128),
             "messages": [["role": "system", "content": prompt.systemPrompt],

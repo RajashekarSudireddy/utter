@@ -16,6 +16,7 @@ struct OpenRouterCleanupTests {
         #expect(body["temperature"] as? Double == 0)
         #expect(body["stream"] as? Bool == false)
         #expect((body["reasoning"] as? [String: Bool])?["enabled"] == false)
+        #expect((body["provider"] as? [String: String])?["sort"] == "latency")
         #expect(body["max_tokens"] as? Int == (("um hello".utf8.count + 2) / 3) * 2 + 128)
         let messages = try #require(body["messages"] as? [[String: String]])
         #expect(messages.map { $0["role"] } == ["system", "user"])

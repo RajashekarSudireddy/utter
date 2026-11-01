@@ -28,7 +28,7 @@ import SwiftUI
         }.defaultSize(width: 1100, height: 650)
             .defaultLaunchBehavior(.suppressed)
         Settings {
-            SettingsView(settings: model.settings, apiKeyStore: model.apiKeyStore, onHotkeyChange: model.hotkeyChanged)
+            SettingsView(settings: model.settings, apiKeyStore: model.apiKeyStore, speechAssets: model.speechAssets, onHotkeyChange: model.hotkeyChanged)
                 .environment(model.personalData)
         }
     }
