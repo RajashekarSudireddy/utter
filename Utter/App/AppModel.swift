@@ -72,6 +72,15 @@ import SwiftUI
         transcription.onNotice = { [weak self] in self?.overlay.model.transcriptionNotice = $0 }
         overlay.model.dismiss = { [weak self] in self?.pipeline.dismissError() }
         recorder.onLevel = { [weak self] in self?.overlay.model.level = $0 }
+        permissions.canAutoRelaunch = { [weak self] in
+            guard let self else { return false }
+            return self.setupPresenter.isOpen && (self.showingSetup || self.section == .home) && self.pipeline.state != .recording
+        }
+        permissions.onAutoRelaunch = { [weak self] in
+            guard let self else { return }
+            if self.showingSetup { self.permissions.relaunch(setupStep: self.onboarding.step) }
+            else { self.permissions.relaunchHome() }
+        }
         permissions.onMicrophoneRequestCompleted = { [weak self] in self?.setupPresenter.restoreAfterPermission() }
         activeObserver = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -95,16 +104,23 @@ import SwiftUI
         presentInitialWindow(permissionsReady: permissions.ready)
     }
     func presentInitialWindow(permissionsReady: Bool) {
-        if let step = onboarding.consumeRelaunchStep() { showSetup(at: step) }
-        else if !onboarding.hasCompletedOnboarding { showSetup() }
+        if let destination = onboarding.consumeRelaunchDestination() {
+            switch destination {
+            case .setup(let step): showSetup(at: step)
+            case .home: show(.home)
+            }
+        } else if !onboarding.hasCompletedOnboarding { showSetup() }
         else if !permissionsReady { showSetup(at: .permissions) }
         else { show(.home) }
     }
     func reopenMainWindow() {
         if setupPresenter.isOpen {
             setupPresenter.show(model: self)
-        } else if let step = onboarding.consumeRelaunchStep() {
-            showSetup(at: step)
+        } else if let destination = onboarding.consumeRelaunchDestination() {
+            switch destination {
+            case .setup(let step): showSetup(at: step)
+            case .home: show(.home)
+            }
         } else if !onboarding.hasCompletedOnboarding {
             showSetup()
         } else {
@@ -129,6 +145,8 @@ import SwiftUI
     func quit() { NSApp.terminate(nil) }
     func shutdown() async {
         if let activeObserver { NotificationCenter.default.removeObserver(activeObserver) }
+        permissions.canAutoRelaunch = nil
+        permissions.onAutoRelaunch = nil
         permissions.onMicrophoneRequestCompleted = nil
         permissions.onRefresh = nil
         permissions.stop()
@@ -179,8 +197,10 @@ import SwiftUI
         isOpen = true
         policy.open("main")
         logger.notice("Showing Setup")
-        NSApp.activate()
-        window?.makeKeyAndOrderFront(nil)
+        focus.schedule { [weak self] in
+            guard let self, self.isOpen, let window = self.window else { return }
+            self.focus.activateAndShow(window)
+        }
         logger.notice("Setup presented; visible: \(self.window?.isVisible ?? false), active: \(self.focus.isActive)")
     }
     func restoreIfNeeded() {
@@ -210,6 +230,8 @@ import SwiftUI
 
 @MainActor protocol SetupWindowFocus {
     var isActive: Bool { get }
+    func schedule(_ action: @escaping @MainActor () -> Void)
+    func activateAndShow(_ window: NSWindow)
     func hasOtherVisibleWindow(than window: NSWindow) -> Bool
     func recover(_ window: NSWindow)
     func orderFrontRegardless(_ window: NSWindow)
@@ -217,6 +239,12 @@ import SwiftUI
 
 @MainActor private struct AppKitSetupWindowFocus: SetupWindowFocus {
     var isActive: Bool { NSApp.isActive }
+    func schedule(_ action: @escaping @MainActor () -> Void) { DispatchQueue.main.async { action() } }
+    func activateAndShow(_ window: NSWindow) {
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        if !NSApp.isActive { window.orderFrontRegardless() }
+    }
     func hasOtherVisibleWindow(than window: NSWindow) -> Bool {
         NSApp.windows.contains { $0 !== window && $0.isVisible && $0.canBecomeKey }
     }

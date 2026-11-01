@@ -125,6 +125,9 @@ struct HomeView: View {
                 }
                 GroupBox(readinessState.ready ? "Ready to dictate" : "Action needed to dictate") {
                     VStack(spacing: 10) {
+                        if model.permissions.finishingSetup {
+                            Text("Finishing setup — restarting Utter…").accessibilityAddTraits(.updatesFrequently)
+                        }
                         ForEach(readinessState.rows) { row in
                             readiness(row)
                         }

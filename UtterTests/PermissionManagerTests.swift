@@ -3,6 +3,57 @@ import Testing
 @testable import Utter
 
 @MainActor struct PermissionManagerTests {
+    @Test func retriesTapThenRelaunchesOnceAndNeverDuringRecording() throws {
+        let name = "utter-auto-relaunch-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let system = TestPermissionSystem()
+        var time: TimeInterval = 0
+        var recording = false
+        var relaunches = 0
+        var tapWorks = false
+        let permissions = PermissionManager(system: system, defaults: defaults, now: { time })
+        permissions.onRefresh = { tapWorks }
+        permissions.canAutoRelaunch = { !recording }
+        permissions.onAutoRelaunch = { relaunches += 1 }
+        permissions.refresh()
+        system.inputGranted = true
+        permissions.refresh(); time += 1; permissions.refresh(); time += 1; permissions.refresh()
+        #expect(permissions.finishingSetup && relaunches == 0)
+        recording = true; time += 2; permissions.refresh()
+        #expect(!permissions.finishingSetup && relaunches == 0)
+        recording = false
+        permissions.refresh(); time += 1; permissions.refresh(); time += 1; permissions.refresh()
+        time += 1; permissions.refresh(); #expect(relaunches == 0)
+        time += 1; permissions.refresh(); #expect(relaunches == 1)
+        permissions.refresh(); #expect(relaunches == 1)
+        let restarted = PermissionManager(system: system, defaults: defaults, now: { time })
+        restarted.canAutoRelaunch = { true }
+        restarted.onRefresh = { false }
+        restarted.onAutoRelaunch = { relaunches += 1 }
+        for _ in 0..<8 { time += 1; restarted.refresh() }
+        #expect(relaunches == 1)
+        tapWorks = true; permissions.refresh()
+        #expect(!permissions.finishingSetup)
+    }
+
+    @Test func tapRecoveryWithinRetryWindowAvoidsRestart() throws {
+        let name = "utter-tap-retry-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let system = TestPermissionSystem()
+        system.inputGranted = true
+        var tapWorks = false
+        var relaunches = 0
+        let permissions = PermissionManager(system: system, defaults: defaults)
+        permissions.onRefresh = { tapWorks }
+        permissions.canAutoRelaunch = { true }
+        permissions.onAutoRelaunch = { relaunches += 1 }
+        permissions.refresh(); permissions.refresh()
+        tapWorks = true; permissions.refresh()
+        #expect(permissions.tapAvailable && !permissions.finishingSetup && relaunches == 0)
+    }
+
     @Test func requestsOnlyOpenSettingsOnLaterAttempt() throws {
         let name = "utter-permissions-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: name))
@@ -67,5 +118,7 @@ import Testing
     func requestAccessibility() { accessibilityRequests += 1 }
     func requestInputMonitoring() { inputRequests += 1 }
     func open(_ url: URL) { urls.append(url) }
-    func relaunch(setupStep: OnboardingState.Step) { relaunchStep = setupStep }
+    func relaunch(destination: OnboardingState.RelaunchDestination) {
+        if case .setup(let step) = destination { relaunchStep = step }
+    }
 }

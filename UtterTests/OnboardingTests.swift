@@ -211,6 +211,33 @@ import Testing
         NSApp.windows.first { $0.title == "Utter" }?.close()
     }
 
+    @Test func activationWaitsUntilAfterRegularPolicy() {
+        let policy = TestActivationPolicy()
+        let focus = TestSetupWindowFocus()
+        let presenter = SetupWindowPresenter(policy: WindowActivationCoordinator(policy: policy), focus: focus)
+        let model = AppModel(setupPresenter: presenter)
+        presenter.show(model: model)
+        #expect(policy.values == [true])
+        #expect(focus.activations == 0 && focus.scheduled != nil)
+        focus.scheduled?()
+        #expect(focus.activations == 1)
+        NSApp.windows.first { $0.identifier?.rawValue == "UtterMainWindow" }?.close()
+    }
+
+    @Test func homeRelaunchIntentIsConsumedOnce() throws {
+        let name = "utter-home-relaunch-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let onboarding = OnboardingState(defaults: defaults)
+        onboarding.complete()
+        OnboardingState.saveRelaunchHome(defaults: defaults)
+        let presenter = TestSetupPresenter()
+        let model = AppModel(setupPresenter: presenter, initialOnboarding: onboarding)
+        model.presentInitialWindow(permissionsReady: false)
+        #expect(presenter.shows == 1 && model.section == .home && !model.showingSetup)
+        #expect(onboarding.consumeRelaunchDestination() == nil)
+    }
+
     @Test func activationPolicyTracksAllOpenWindows() {
         let policy = TestActivationPolicy()
         let coordinator = WindowActivationCoordinator(policy: policy)
@@ -280,6 +307,10 @@ import Testing
     var hasOtherWindow = false
     var recoveries = 0
     var frontRegardless = 0
+    var scheduled: (@MainActor () -> Void)?
+    var activations = 0
+    func schedule(_ action: @escaping @MainActor () -> Void) { scheduled = action }
+    func activateAndShow(_ window: NSWindow) { activations += 1 }
     func hasOtherVisibleWindow(than window: NSWindow) -> Bool { hasOtherWindow }
     func recover(_ window: NSWindow) { recoveries += 1 }
     func orderFrontRegardless(_ window: NSWindow) { frontRegardless += 1 }

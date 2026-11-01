@@ -11,13 +11,23 @@ import Observation
     private(set) var inputMonitoringRequested: Bool
     var onRefresh: (() -> Bool)?
     var onMicrophoneRequestCompleted: (() -> Void)?
+    var canAutoRelaunch: (() -> Bool)?
+    var onAutoRelaunch: (() -> Void)?
+    private(set) var finishingSetup = false
+    private var failedTapChecks = 0
+    private var firstTapFailureAt: TimeInterval?
+    private var finishingSince: TimeInterval?
+    private let now: () -> TimeInterval
+    private let autoRelaunchKey = "permissions.inputMonitoringAutoRelaunched"
     private let system: any PermissionSystem
     private let defaults: UserDefaults
     private var timer: Timer?
 
-    init(system: (any PermissionSystem)? = nil, defaults: UserDefaults = .standard) {
+    init(system: (any PermissionSystem)? = nil, defaults: UserDefaults = .standard,
+         now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         self.system = system ?? AppKitPermissionSystem()
         self.defaults = defaults
+        self.now = now
         accessibilityRequested = defaults.bool(forKey: "permissions.accessibilityRequested")
         inputMonitoringRequested = defaults.bool(forKey: "permissions.inputMonitoringRequested")
     }
@@ -34,8 +44,26 @@ import Observation
     func refresh() {
         microphone = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         accessibility = system.accessibilityGranted()
+        let wasGranted = inputMonitoring
         inputMonitoring = system.inputMonitoringGranted()
         tapAvailable = onRefresh?() ?? false
+        if tapAvailable || (wasGranted && !inputMonitoring) {
+            defaults.removeObject(forKey: autoRelaunchKey)
+        }
+        guard inputMonitoring, !tapAvailable, canAutoRelaunch?() == true,
+              !defaults.bool(forKey: autoRelaunchKey) else {
+            failedTapChecks = 0; firstTapFailureAt = nil; finishingSince = nil; finishingSetup = false
+            return
+        }
+        failedTapChecks += 1
+        if firstTapFailureAt == nil { firstTapFailureAt = now() }
+        if failedTapChecks >= 3, let firstTapFailureAt, now() - firstTapFailureAt >= 2, finishingSince == nil {
+            finishingSince = now(); finishingSetup = true
+        }
+        if let finishingSince, now() - finishingSince >= 1.5 {
+            defaults.set(true, forKey: autoRelaunchKey)
+            onAutoRelaunch?()
+        }
     }
     func requestMicrophone() {
         Task { _ = await AVCaptureDevice.requestAccess(for: .audio); refresh(); onMicrophoneRequestCompleted?() }
@@ -49,6 +77,7 @@ import Observation
     }
     func requestInputMonitoring() {
         guard !system.inputMonitoringGranted() else { return }
+        defaults.removeObject(forKey: autoRelaunchKey)
         if inputMonitoringRequested { openPane("Privacy_ListenEvent"); return }
         inputMonitoringRequested = true
         defaults.set(true, forKey: "permissions.inputMonitoringRequested")
@@ -59,7 +88,8 @@ import Observation
             system.open(url)
         }
     }
-    func relaunch(setupStep: OnboardingState.Step) { system.relaunch(setupStep: setupStep) }
+    func relaunch(setupStep: OnboardingState.Step) { system.relaunch(destination: .setup(setupStep)) }
+    func relaunchHome() { system.relaunch(destination: .home) }
 }
 
 @MainActor protocol PermissionSystem {
@@ -68,7 +98,7 @@ import Observation
     func requestAccessibility()
     func requestInputMonitoring()
     func open(_ url: URL)
-    func relaunch(setupStep: OnboardingState.Step)
+    func relaunch(destination: OnboardingState.RelaunchDestination)
 }
 
 @MainActor private struct AppKitPermissionSystem: PermissionSystem {
@@ -80,10 +110,13 @@ import Observation
     }
     func requestInputMonitoring() { _ = CGRequestListenEventAccess() }
     func open(_ url: URL) { NSWorkspace.shared.open(url) }
-    func relaunch(setupStep: OnboardingState.Step) {
+    func relaunch(destination: OnboardingState.RelaunchDestination) {
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.createsNewApplicationInstance = true
-        OnboardingState.saveRelaunchStep(setupStep)
+        switch destination {
+        case .setup(let step): OnboardingState.saveRelaunchStep(step)
+        case .home: OnboardingState.saveRelaunchHome()
+        }
         NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { app, _ in
             DispatchQueue.main.async {
                 guard app != nil else { OnboardingState.clearRelaunchStep(); return }

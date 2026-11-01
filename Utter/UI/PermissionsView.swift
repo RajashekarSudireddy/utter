@@ -26,7 +26,10 @@ struct PermissionsView: View {
                 Text("After changing permissions, macOS may require you to quit and reopen Utter. Status updates automatically.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            if permissions.needsRelaunch {
+            if permissions.finishingSetup {
+                Text("Finishing setup — restarting Utter…").accessibilityAddTraits(.updatesFrequently)
+            }
+            if !permissions.inputMonitoring || permissions.needsRelaunch {
                 HStack {
                     Text("Quit and reopen Utter").foregroundStyle(.orange)
                     Button("Quit and reopen Utter", action: relaunch)
