@@ -26,6 +26,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.rajashekar.utter
         INFOPLIST_FILE: Utter/App/Info.plist
         CODE_SIGN_ENTITLEMENTS: Utter/App/Utter.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
   UtterTests:
     type: bundle.unit-test
     platform: macOS

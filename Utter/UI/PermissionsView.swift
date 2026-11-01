@@ -4,8 +4,7 @@ struct PermissionsView: View {
     let permissions: PermissionManager
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
-            Label("Welcome to Utter", systemImage: "waveform").font(.title2.weight(.semibold))
-            Text("Allow these permissions to dictate into the app you’re using. Choose Apple live speech or OpenRouter cloud transcription in Settings.")
+            Text("Allow these permissions to dictate into the app you’re using. Status updates automatically.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             permission("Microphone", detail: "Capture your voice while recording.", granted: permissions.microphone,
                        request: permissions.requestMicrophone, pane: "Privacy_Microphone")
@@ -15,8 +14,12 @@ struct PermissionsView: View {
             Divider()
             permission("Input Monitoring", detail: "Observe the global dictation hotkey.", granted: permissions.inputMonitoring,
                        request: permissions.requestInputMonitoring, pane: "Privacy_ListenEvent")
+            DisclosureGroup("Not working after an update?") {
+                Text("Utter is distributed unsigned and uses an ad-hoc signature. After each update, open System Settings → Privacy & Security. In Accessibility and Input Monitoring, select the stale Utter entry and click ‘−’ to remove it. Add Utter from Applications again with ‘+’, enable it, then quit and reopen Utter. If macOS blocks launch, choose Open Anyway in Privacy & Security.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if permissions.ready {
-                Label("Ready. Set up transcription in Settings, then hold Right Option to dictate.", systemImage: "checkmark.circle.fill")
+                Label("All permissions are ready.", systemImage: "checkmark.circle.fill")
                     .foregroundStyle(.green).fixedSize(horizontal: false, vertical: true)
             } else {
                 Text("After changing permissions, macOS may require you to quit and reopen Utter. Status updates automatically.")
@@ -26,7 +29,7 @@ struct PermissionsView: View {
                 Text("The hotkey listener is unavailable. Quit and reopen Utter after granting permissions.").foregroundStyle(.orange)
             }
         }
-        .padding(28).frame(width: 520)
+
     }
     private func permission(_ name: String, detail: String, granted: Bool,
                             request: @escaping () -> Void, pane: String) -> some View {

@@ -19,13 +19,14 @@ final class RecordingAudioStream: @unchecked Sendable {
     private let settings: AppSettings
     private let apple: AppleSpeechProviding
     private let cloud: TranscriptionEngine
+    private let hasCloudKey: () throws -> Bool
     var onNotice: ((String) -> Void)?
     private var recording: (audio: RecordingAudioStream, task: Task<String?, Error>)?
 
-    init(settings: AppSettings, apple: AppleSpeechProviding, cloud: TranscriptionEngine) {
-        self.settings = settings; self.apple = apple; self.cloud = cloud
+    init(settings: AppSettings, apple: AppleSpeechProviding, cloud: TranscriptionEngine, hasCloudKey: @escaping () throws -> Bool) {
+        self.settings = settings; self.apple = apple; self.cloud = cloud; self.hasCloudKey = hasCloudKey
     }
-    func prewarm() { cloud.prewarm() }
+    func prewarm() { if (try? hasCloudKey()) == true { cloud.prewarm() } }
     func beginRecording(hints: [String]) -> AudioBufferHandler? {
         cancelRecording()
         guard settings.sttEngine == .onDevice else { return cloud.beginRecording(hints: hints) }
@@ -36,7 +37,7 @@ final class RecordingAudioStream: @unchecked Sendable {
             try Task.checkCancellation()
             guard case .ready(let locale) = status else {
                 audio.finish()
-                if let notice = status.notice { self?.onNotice?(notice) }
+                if (try? self?.hasCloudKey()) == true, let notice = status.notice { self?.onNotice?(notice) }
                 return nil
             }
             return try await apple.transcribe(buffers: audio.stream, locale: locale, hints: hints)
@@ -56,13 +57,19 @@ final class RecordingAudioStream: @unchecked Sendable {
                 } onCancel: { current.task.cancel() }
                 try Task.checkCancellation()
                 if let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return text }
-                if text != nil { onNotice?("Apple speech returned no text. Using OpenRouter.") }
+                if text != nil, try hasCloudKey() { onNotice?("Apple speech returned no text. Using OpenRouter.") }
             } catch {
                 try Task.checkCancellation()
-                onNotice?("Apple live speech failed. Using OpenRouter for this recording.")
+                if (try? hasCloudKey()) == true { onNotice?("Apple live speech failed. Using OpenRouter for this recording.") }
             }
         }
         try Task.checkCancellation()
+        guard try hasCloudKey() else {
+            let message = settings.sttEngine == .onDevice
+                ? "On-device speech could not transcribe. Download speech assets for your language in Setup or Settings, then try again. You can also add an OpenRouter key for cloud fallback."
+                : "Add an OpenRouter key in Setup or Settings, or choose on-device transcription and download speech assets."
+            throw UtterError.message(message)
+        }
         return try await cloud.transcribe(audioURL: audioURL, hints: hints)
     }
     func cancelRecording() {

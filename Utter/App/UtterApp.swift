@@ -19,8 +19,9 @@ import SwiftUI
             Divider()
             Button("History…") { openWindow(id: "history"); NSApp.activate() }
             SettingsLink { Text("Settings…") }.keyboardShortcut(",")
-            Button("Permissions…") { model.showPermissions() }
+            Button("Setup…") { model.showSetup() }
             Divider()
+            Button("About Utter") { model.showAbout() }
             Button("Quit Utter") { model.quit() }.keyboardShortcut("q")
         }
         Window("Utter History", id: "history") {

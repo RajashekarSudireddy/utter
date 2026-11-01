@@ -87,7 +87,7 @@ private func testBuffer() throws -> AVAudioPCMBuffer {
 
     @Test func consumesWhileSpeakingAndFinalizesTailBeforeCleanupAndRecordsSTTTime() async throws {
         let settings = try settings(), apple = FakeAppleSpeech(), cloud = FakeCloudSpeech()
-        let engine = SelectedTranscriptionEngine(settings: settings, apple: apple, cloud: cloud)
+        let engine = SelectedTranscriptionEngine(settings: settings, apple: apple, cloud: cloud, hasCloudKey: { true })
         let recorder = try LiveRecorder(), inserter = LiveInserter()
         var clock: TimeInterval = 0
         let cleanup = LiveCleanup {
@@ -119,7 +119,7 @@ private func testBuffer() throws -> AVAudioPCMBuffer {
     func missingAssetsAndUnsupportedLocaleFallBackWithNotice(status: AppleSpeechAvailability) async throws {
         let settings = try settings(), apple = FakeAppleSpeech(), cloud = FakeCloudSpeech()
         settings.sttLanguage = "en"; apple.status = status
-        let engine = SelectedTranscriptionEngine(settings: settings, apple: apple, cloud: cloud)
+        let engine = SelectedTranscriptionEngine(settings: settings, apple: apple, cloud: cloud, hasCloudKey: { true })
         var notice: String?
         engine.onNotice = { notice = $0 }
         engine.beginRecording(hints: [])?(try testBuffer())
@@ -132,10 +132,34 @@ private func testBuffer() throws -> AVAudioPCMBuffer {
         #expect(notice?.contains("Using OpenRouter") == true)
     }
 
+    @Test(arguments: [AppleSpeechAvailability.needsDownload(Locale(identifier: "en-US")), .unavailable("Unsupported language")])
+    func noKeyNeverUploadsAndExplainsHowToDownload(status: AppleSpeechAvailability) async throws {
+        let settings = try settings(), apple = FakeAppleSpeech(), cloud = FakeCloudSpeech()
+        apple.status = status
+        let engine = SelectedTranscriptionEngine(settings: settings, apple: apple, cloud: cloud, hasCloudKey: { false })
+        var notice: String?
+        engine.onNotice = { notice = $0 }
+        engine.beginRecording(hints: [])?(try testBuffer())
+        do {
+            _ = try await engine.transcribe(audioURL: URL(fileURLWithPath: "/tmp/fake.wav"), hints: nil)
+            Issue.record("Expected download guidance")
+        } catch { #expect(error.localizedDescription.contains("Download speech assets")) }
+        #expect(cloud.calls == 0)
+        #expect(notice == nil)
+    }
+
+    @Test func noKeyStillTranscribesOnDevice() async throws {
+        let settings = try settings(), apple = FakeAppleSpeech(), cloud = FakeCloudSpeech()
+        let engine = SelectedTranscriptionEngine(settings: settings, apple: apple, cloud: cloud, hasCloudKey: { false })
+        engine.beginRecording(hints: [])?(try testBuffer())
+        #expect(try await engine.transcribe(audioURL: URL(fileURLWithPath: "/tmp/fake.wav"), hints: nil) == "a live final transcript")
+        #expect(cloud.calls == 0)
+    }
+
     @Test func explicitCloudDoesNotStartApple() async throws {
         let settings = try settings(), apple = FakeAppleSpeech(), cloud = FakeCloudSpeech()
         settings.sttEngine = .openRouter
-        let engine = SelectedTranscriptionEngine(settings: settings, apple: apple, cloud: cloud)
+        let engine = SelectedTranscriptionEngine(settings: settings, apple: apple, cloud: cloud, hasCloudKey: { true })
         #expect(engine.beginRecording(hints: []) == nil)
         _ = try await engine.transcribe(audioURL: URL(fileURLWithPath: "/tmp/fake.wav"), hints: nil)
         #expect(apple.languages.isEmpty)
@@ -145,7 +169,7 @@ private func testBuffer() throws -> AVAudioPCMBuffer {
     @Test func defaultUsesAppleOnNextRecordingAfterAssetsAreInstalled() async throws {
         let settings = try settings(), apple = FakeAppleSpeech(), cloud = FakeCloudSpeech()
         apple.status = .needsDownload(Locale(identifier: "en-US"))
-        let engine = SelectedTranscriptionEngine(settings: settings, apple: apple, cloud: cloud)
+        let engine = SelectedTranscriptionEngine(settings: settings, apple: apple, cloud: cloud, hasCloudKey: { true })
         engine.beginRecording(hints: [])?(try testBuffer())
         _ = try await engine.transcribe(audioURL: URL(fileURLWithPath: "/tmp/first.wav"), hints: nil)
         try await apple.install(language: "") { _ in }
@@ -158,7 +182,7 @@ private func testBuffer() throws -> AVAudioPCMBuffer {
     @Test func failedLiveSessionRetriesCompleteRecordingOnce() async throws {
         let settings = try settings(), apple = FakeAppleSpeech(), cloud = FakeCloudSpeech()
         apple.fail = true
-        let engine = SelectedTranscriptionEngine(settings: settings, apple: apple, cloud: cloud)
+        let engine = SelectedTranscriptionEngine(settings: settings, apple: apple, cloud: cloud, hasCloudKey: { true })
         engine.beginRecording(hints: [])?(try testBuffer())
         #expect(try await engine.transcribe(audioURL: URL(fileURLWithPath: "/tmp/fake.wav"), hints: nil) == "cloud fallback")
         #expect(cloud.calls == 1)
@@ -166,7 +190,7 @@ private func testBuffer() throws -> AVAudioPCMBuffer {
 
     @Test func cancelAndNewRecordingDoNotShareInputOrUploadCancelledAudio() async throws {
         let settings = try settings(), apple = FakeAppleSpeech(), cloud = FakeCloudSpeech()
-        let engine = SelectedTranscriptionEngine(settings: settings, apple: apple, cloud: cloud)
+        let engine = SelectedTranscriptionEngine(settings: settings, apple: apple, cloud: cloud, hasCloudKey: { true })
         let first = try #require(engine.beginRecording(hints: []))
         first(try testBuffer())
         await settle { apple.frames == 1600 }

@@ -59,7 +59,7 @@ import Testing
         #expect(record.bundleID == "test.app")
         #expect(record.durationSeconds == nil)
     }
-    @Test(arguments: [CleanupStatus.ok, .timedOut, .failed, .shortTranscript, .disabled])
+    @Test(arguments: [CleanupStatus.ok, .timedOut, .failed, .shortTranscript, .disabled, .missingKey])
     func persistsStatusAndTimingForHistoryDetail(status: CleanupStatus) throws {
         let container = try container(), settings = settings()
         let store = PersonalDataStore(container: container, settings: settings)
@@ -97,8 +97,8 @@ import Testing
 
     @Test func searchMatchesRawOrCleanedCaseInsensitively() throws {
         let store = PersonalDataStore(container: try container(), settings: settings())
-        try store.record(completion(at: Date(), raw: "heard rajshekar", cleaned: "Hello Rajashekar"))
-        #expect(DictationRecord.matching(store.records, query: "RAJSHEKAR").count == 1)
+        try store.record(completion(at: Date(), raw: "heard jon smyth", cleaned: "Hello Jon Smith"))
+        #expect(DictationRecord.matching(store.records, query: "JON SMYTH").count == 1)
         #expect(DictationRecord.matching(store.records, query: " hello ").count == 1)
         #expect(DictationRecord.matching(store.records, query: "absent").isEmpty)
         #expect(DictationRecord.matching(store.records, query: "  ").count == 1)
@@ -139,7 +139,7 @@ import Testing
     @Test func deletionAndClearKeepDictionary() throws {
         let container = try container(), settings = settings()
         let store = PersonalDataStore(container: container, settings: settings)
-        try store.addEntry(term: "rajshekar", replacement: "Rajashekar")
+        try store.addEntry(term: "jon smyth", replacement: "Jon Smith")
         try store.record(completion(at: Date()))
         try store.record(completion(at: Date()))
         try store.deleteRecord(#require(store.records.first))
@@ -152,16 +152,16 @@ import Testing
     @Test func dictionaryCRUDPersistsAndFeedsHintsAndReplacements() throws {
         let container = try container(), settings = settings()
         let store = PersonalDataStore(container: container, settings: settings)
-        try store.addEntry(term: "  rajshekar ", replacement: "Rajashekar")
+        try store.addEntry(term: "  jon smyth ", replacement: "Jon Smith")
         try store.addEntry(term: "Utter", replacement: "  ")
-        #expect(store.hints == ["rajshekar", "Utter"])
-        #expect(store.replace("RAJSHEKAR uses Utter") == "Rajashekar uses Utter")
+        #expect(store.hints == ["jon smyth", "Utter"])
+        #expect(store.replace("JON SMYTH uses Utter") == "Jon Smith uses Utter")
         let reloaded = PersonalDataStore(container: container, settings: settings)
         let entry = try #require(reloaded.entries.first)
-        #expect(entry.replacement == "Rajashekar")
-        try reloaded.editEntry(entry, term: "raj", replacement: "Raj")
-        #expect(reloaded.hints == ["raj", "Utter"])
-        #expect(reloaded.replace("RAJ") == "Raj")
+        #expect(entry.replacement == "Jon Smith")
+        try reloaded.editEntry(entry, term: "jo", replacement: "Jo")
+        #expect(reloaded.hints == ["jo", "Utter"])
+        #expect(reloaded.replace("JO") == "Jo")
         try reloaded.deleteEntry(entry)
         #expect(reloaded.entries.count == 1)
         #expect(throws: (any Error).self) { try reloaded.addEntry(term: " \n", replacement: nil) }

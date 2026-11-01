@@ -4,9 +4,9 @@ import Testing
 
 struct DictionaryTests {
     @Test func replacementsUseWholeWordsAndIgnoreCase() {
-        let rules: [DictionaryReplacer.Rule] = [.init(term: "rajshekar", replacement: "Rajashekar")]
-        #expect(DictionaryReplacer.replace("RAJSHEKAR, rajshekar! (Rajshekar).", rules: rules) == "Rajashekar, Rajashekar! (Rajashekar).")
-        #expect(DictionaryReplacer.replace("rajshekarish xrajshekar rajshekar_1 rajshekar2", rules: rules) == "rajshekarish xrajshekar rajshekar_1 rajshekar2")
+        let rules: [DictionaryReplacer.Rule] = [.init(term: "jon smyth", replacement: "Jon Smith")]
+        #expect(DictionaryReplacer.replace("JON SMYTH, jon smyth! (Jon Smyth).", rules: rules) == "Jon Smith, Jon Smith! (Jon Smith).")
+        #expect(DictionaryReplacer.replace("jon smythish xjon smyth jon smyth_1 jon smyth2", rules: rules) == "jon smythish xjon smyth jon smyth_1 jon smyth2")
     }
     @Test func punctuationAndUnicodeBoundariesAreLiteral() {
         let rules: [DictionaryReplacer.Rule] = [.init(term: "C++", replacement: "$swift\\"), .init(term: "café", replacement: "coffee")]

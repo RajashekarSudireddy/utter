@@ -62,7 +62,7 @@ struct OpenRouterRequestBuilder {
             if model.hasPrefix("groq/") { options["groq"] = ["prompt": prompt] }
             if !options.isEmpty { body["provider"] = ["options": options] }
         }
-        var request = URLRequest(url: URL(string: "https://openrouter.ai/api/v1/audio/transcriptions")!)
+        var request = URLRequest(url: try OpenRouterEndpoint.url("https://openrouter.ai/api/v1/audio/transcriptions"))
         request.httpMethod = "POST"
         request.timeoutInterval = 120
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
@@ -101,7 +101,8 @@ struct OpenRouterRequestBuilder {
         self.settings = settings; self.apiKeyStore = apiKeyStore; self.session = session
     }
     func prewarm() {
-        var request = URLRequest(url: URL(string: "https://openrouter.ai/api/v1/models")!)
+        guard let url = try? OpenRouterEndpoint.url("https://openrouter.ai/api/v1/models") else { return }
+        var request = URLRequest(url: url)
         request.httpMethod = "HEAD"
         request.timeoutInterval = 4
         session.dataTask(with: request) { _, _, _ in }.resume()
@@ -125,7 +126,7 @@ struct OpenRouterRequestBuilder {
         }
     }
     static func models(session: URLSession = .shared) async throws -> [STTModel] {
-        let url = URL(string: "https://openrouter.ai/api/v1/models?output_modalities=transcription")!
+        let url = try OpenRouterEndpoint.url("https://openrouter.ai/api/v1/models?output_modalities=transcription")
         let (data, response) = try await session.data(from: url)
         try OpenRouterRequestBuilder.validate((response as? HTTPURLResponse)?.statusCode ?? 0, data: data)
         struct Response: Decodable { let data: [STTModel] }

@@ -22,9 +22,16 @@ enum CleanupSelection: String, CaseIterable, Identifiable {
         didSet { defaults.set(toneOverrides.mapValues(\.rawValue), forKey: "cleanup.toneOverrides") }
     }
 
-    init(defaults: UserDefaults = .standard) {
+    func takeMissingKeyNotice() -> String? {
+        guard !defaults.bool(forKey: "hasShownMissingCleanupKeyNotice") else { return nil }
+        defaults.set(true, forKey: "hasShownMissingCleanupKeyNotice")
+        return "Add an OpenRouter key in Settings for AI cleanup"
+    }
+
+    init(defaults: UserDefaults = .standard, onDeviceAvailable: Bool? = nil) {
         self.defaults = defaults
-        engine = CleanupSelection(rawValue: defaults.string(forKey: "cleanup.engine") ?? "") ?? .off
+        let available = onDeviceAvailable ?? (AppleFoundationModelsCleanupEngine.unavailableReason() == nil)
+        engine = CleanupSelection(rawValue: defaults.string(forKey: "cleanup.engine") ?? "") ?? (available ? .onDevice : .off)
         model = defaults.string(forKey: "cleanup.model") ?? Self.defaultModel
         toneOverrides = (defaults.dictionary(forKey: "cleanup.toneOverrides") as? [String: String] ?? [:])
             .compactMapValues(TonePreset.init(rawValue:))

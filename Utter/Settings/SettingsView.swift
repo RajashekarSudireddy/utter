@@ -7,8 +7,6 @@ struct SettingsView: View {
     let speechAssets: SpeechAssetSettings
     var onHotkeyChange: () -> Void
     var catalog: any STTModelCatalog = OpenRouterSTTModelCatalog()
-    @State private var key = ""
-    @State private var keyMessage = ""
     @State private var message = ""
     @State private var models: [STTModel] = []
     @State private var loading = false
@@ -17,20 +15,7 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Section("OpenRouter") {
-                SecureField("API key", text: $key, prompt: Text("Enter your OpenRouter API key"))
-                    .textContentType(.password)
-                HStack {
-                    Button("Save Key") { saveKey() }.disabled(key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    Button("Remove Key") {
-                        do { try apiKeyStore.save(""); key = ""; keyMessage = "API key removed." }
-                        catch { keyMessage = error.localizedDescription }
-                    }
-                }
-                if !keyMessage.isEmpty {
-                    Text(keyMessage).font(.callout).accessibilityAddTraits(.updatesFrequently)
-                }
-                Text("Stored in a private file on this Mac. Used for cloud transcription, fallback, and optional cloud cleanup.")
-                    .font(.caption).foregroundStyle(.secondary)
+                OpenRouterKeyView(store: apiKeyStore)
             }
             Section("Transcription") {
                 Picker("STT engine", selection: $settings.sttEngine) {
@@ -49,29 +34,7 @@ struct SettingsView: View {
                     }
                 }.disabled(speechAssets.downloading)
                 if settings.sttEngine == .onDevice {
-                    Text("Transcribes live on this Mac. Auto uses the Mac’s language; choose a language for other speech. Uses OpenRouter if Apple speech is unavailable.")
-                        .font(.caption).foregroundStyle(.secondary)
-                    switch speechAssets.availability {
-                    case .ready(let locale):
-                        Label("Ready · \(Locale.current.localizedString(forIdentifier: locale.identifier) ?? locale.identifier)", systemImage: "checkmark.circle")
-                            .font(.callout)
-                    case .needsDownload:
-                        Text("Download Apple speech assets to enable live transcription. Until then, recordings use OpenRouter.")
-                            .font(.caption).foregroundStyle(.secondary)
-                        Button("Download Speech Assets") {
-                            Task { await speechAssets.download(language: settings.sttLanguage) }
-                        }.disabled(speechAssets.downloading)
-                    case .unavailable(let reason):
-                        Text(reason + " Using OpenRouter.").font(.caption).foregroundStyle(.secondary)
-                    }
-                    if speechAssets.downloading {
-                        if let progress = speechAssets.progress { ProgressView(progress).accessibilityLabel("Speech asset download") }
-                        else { ProgressView("Preparing speech download…").controlSize(.small) }
-                    }
-                    if let error = speechAssets.errorMessage {
-                        Text("Download failed: \(error) Try Download Speech Assets again.")
-                            .font(.caption).foregroundStyle(.red).textSelection(.enabled)
-                    }
+                    SpeechAssetsView(assets: speechAssets, language: settings.sttLanguage)
                 }
                 Picker("Transcription model", selection: $settings.sttModel) {
                     Section("Recommended for dictation") {
@@ -126,19 +89,9 @@ struct SettingsView: View {
         }
         .formStyle(.grouped).padding(12).frame(width: 550, height: 590)
         .onAppear { NSApp.activate() }
-        .task(id: settings.sttLanguage) { await speechAssets.refresh(language: settings.sttLanguage) }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            Task { await speechAssets.refresh(language: settings.sttLanguage) }
-        }
         .task {
-            do { keyMessage = try apiKeyStore.read().isEmpty ? "Enter your OpenRouter API key." : "API key saved." }
-            catch { keyMessage = error.localizedDescription }
             await loadModels()
         }
-    }
-    private func saveKey() {
-        do { try apiKeyStore.save(key); key = ""; keyMessage = "API key saved." }
-        catch { keyMessage = error.localizedDescription }
     }
     private func loadModels() async {
         loading = true

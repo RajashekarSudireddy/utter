@@ -200,6 +200,36 @@ import SwiftData
         #expect(completion?.latency?.cleanup == 0)
     }
 
+    @Test func missingCleanupKeyPastesRawAndOffersNoticeOnlyOnce() async throws {
+        struct EmptyKeyStorage: APIKeyStorage {
+            func read() throws -> String { "" }
+            func save(_ key: String) throws {}
+        }
+        let name = "utter-no-key-pipeline-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let settings = CleanupSettings(defaults: defaults)
+        settings.engine = .openRouter
+        let cleanup = SelectedCleanupEngine(settings: settings, apiKeyStore: APIKeyStore(storage: EmptyKeyStorage()))
+        let inserter = MockInserter()
+        let pipeline = DictationPipeline(recorder: MockRecorder(), transcription: MockTranscription(), cleanup: cleanup,
+            inserter: inserter, removeFile: { _ in }, frontmostApp: { app })
+        var completions: [DictationCompleted] = []
+        var notices: [String] = []
+        pipeline.onCompleted = { completion in
+            completions.append(completion)
+            if completion.cleanupStatus == .missingKey, let notice = settings.takeMissingKeyNotice() { notices.append(notice) }
+        }
+        for count in 1...2 {
+            pipeline.start(); pipeline.stop()
+            await settle { completions.count == count }
+        }
+        #expect(inserter.texts == ["raw transcript with fillers", "raw transcript with fillers"])
+        #expect(completions.allSatisfy { $0.cleanupStatus == .missingKey })
+        #expect(notices == ["Add an OpenRouter key in Settings for AI cleanup"])
+        #expect(pipeline.state == .idle)
+    }
+
     @Test func cancellationDuringCleanupNeverPastesRawOrNotifies() async {
         let cleanup = MockCleanup(), inserter = MockInserter()
         cleanup.suspended = true

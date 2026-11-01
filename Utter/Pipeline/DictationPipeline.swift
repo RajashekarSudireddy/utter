@@ -7,6 +7,7 @@ enum CleanupStatus: String, Sendable {
     case timedOut = "skipped (timed out)"
     case failed = "skipped (error)"
     case shortTranscript = "skipped (3 words or fewer)"
+    case missingKey = "skipped (no API key)"
     case disabled = "skipped (disabled)"
 
     var label: String { self == .ok ? "Cleanup completed" : "Cleanup \(rawValue)" }
@@ -55,7 +56,7 @@ struct DictationCompleted: Equatable, Sendable {
     private(set) var lastTranscript = ""
     var onCleanupFallback: ((String) -> Void)?
     var onStateChange: ((State) -> Void)?
-    /// M2 history can subscribe here. Fired after successful insertion only.
+    /// History subscribes here. Fired after successful insertion only.
     var onCompleted: ((DictationCompleted) -> Void)?
     private let recorder: AudioRecording
     private let transcription: TranscriptionEngine
@@ -150,7 +151,8 @@ struct DictationCompleted: Equatable, Sendable {
                         cleaned = result
                     } catch {
                         guard isCurrent(token) else { return }
-                        cleanupStatus = error is CleanupTimeoutError || (error as? URLError)?.code == .timedOut ? .timedOut : .failed
+                        if error is MissingCleanupKeyError { cleanupStatus = .missingKey }
+                        else { cleanupStatus = error is CleanupTimeoutError || (error as? URLError)?.code == .timedOut ? .timedOut : .failed }
                     }
                     cleanupDuration = now() - cleanupStartedAt
                 }
