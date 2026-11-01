@@ -19,7 +19,12 @@ struct TranscriptionReadinessTests {
                         #expect(key.ready == hasKey)
                         #expect(key.severity == (engine == .openRouter ? .blocker : (cleanup == .openRouter ? .warning : .optional)))
                         #expect(value.rows.contains { $0.id == .speechAssets } == (engine == .onDevice))
-                        #expect(value.ready == (engine == .onDevice ? speechReady : hasKey))
+                        #expect(value.ready == (engine == .onDevice ? (speechReady || hasKey) : hasKey))
+                        if engine == .onDevice, let assets = value.rows.first(where: { $0.id == .speechAssets }) {
+                            let fallback = !speechReady && hasKey
+                            #expect(assets.severity == (fallback ? .warning : .blocker))
+                            #expect(assets.title.contains("audio will be sent to OpenRouter") == fallback)
+                        }
                     }
                 }
             }

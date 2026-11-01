@@ -91,7 +91,10 @@ struct Readiness {
             result.append(Row(id: .hotkey, title: "Hotkey needs Utter to reopen", ready: false, severity: .blocker))
         }
         if engine == .onDevice {
-            result.append(Row(id: .speechAssets, title: "Speech assets", ready: speechReady, severity: .blocker))
+            let usingFallback = !speechReady && hasKey
+            result.append(Row(id: .speechAssets,
+                              title: usingFallback ? "Speech assets unavailable; audio will be sent to OpenRouter" : "Speech assets",
+                              ready: speechReady, severity: usingFallback ? .warning : .blocker))
         }
         let severity: Severity = engine == .openRouter ? .blocker : (cleanup == .openRouter ? .warning : .optional)
         let title = severity == .blocker ? "OpenRouter key (required for transcription)" :
