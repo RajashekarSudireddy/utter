@@ -20,6 +20,30 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     var id: Self { self }
 }
 
+enum SidebarItem: Hashable {
+    case home, history, dictionary, settings(SettingsSection), about
+
+    init(section: MainSection, settings: SettingsSection = .general) {
+        switch section {
+        case .home: self = .home
+        case .history: self = .history
+        case .dictionary: self = .dictionary
+        case .settings: self = .settings(settings)
+        case .about: self = .about
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .home: "Home"
+        case .history: "History"
+        case .dictionary: "Dictionary"
+        case .settings(let page): "Settings — \(page.rawValue)"
+        case .about: "About"
+        }
+    }
+}
+
 struct MainWindowView: View {
     @Bindable var model: AppModel
     var body: some View {
@@ -29,36 +53,31 @@ struct MainWindowView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 NavigationSplitView {
-                    List(selection: $model.section) {
-                        ForEach(MainSection.allCases.filter { $0 != .about }) { section in
-                            Label(section.rawValue, systemImage: section.icon).tag(section)
-                        }
-                        if model.section == .settings {
+                    List(selection: $model.sidebarItem) {
+                        Label("Home", systemImage: "house").tag(SidebarItem.home)
+                        Label("History", systemImage: "clock").tag(SidebarItem.history)
+                        Label("Dictionary", systemImage: "character.book.closed").tag(SidebarItem.dictionary)
+                        Section("Settings") {
                             ForEach(SettingsSection.allCases) { page in
-                                Button(page.rawValue) { model.settingsSection = page }
-                                    .buttonStyle(.plain).padding(.leading, 24)
-                                    .fontWeight(model.settingsSection == page ? .semibold : .regular)
+                                Text(page.rawValue).tag(SidebarItem.settings(page))
                             }
                         }
-                    }
-                    .safeAreaInset(edge: .bottom) {
-                        Button { model.section = .about } label: { Label("About", systemImage: "info.circle").frame(maxWidth: .infinity, alignment: .leading) }
-                            .buttonStyle(.plain).padding()
+                        Label("About", systemImage: "info.circle").tag(SidebarItem.about)
                     }
                     .navigationSplitViewColumnWidth(min: 180, ideal: 210)
                 } detail: {
                     Group {
-                        switch model.section {
+                        switch model.sidebarItem {
                         case .home: HomeView(model: model)
                         case .history: HistoryView(store: model.personalData)
                         case .dictionary: DictionaryView(store: model.personalData)
-                        case .settings:
-                            SettingsView(page: model.settingsSection, settings: model.settings, apiKeyStore: model.apiKeyStore,
+                        case .settings(let page):
+                            SettingsView(page: page, settings: model.settings, apiKeyStore: model.apiKeyStore,
                                          speechAssets: model.speechAssets, onHotkeyChange: model.hotkeyChanged)
                                 .environment(model.personalData)
                         case .about: AboutView().frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
-                    }.navigationTitle(model.section.rawValue)
+                    }.navigationTitle(model.sidebarItem.title)
                 }
             }
         }
@@ -184,7 +203,7 @@ struct HomeView: View {
                         Text("Estimate uses 40 words per minute and dictations with recorded duration. History retention affects these totals.").font(.caption).foregroundStyle(.secondary)
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(8)
                 }
-            }.padding(28).frame(maxWidth: 800, alignment: .leading)
+            }.padding(20).frame(maxWidth: 800, alignment: .leading)
         }
         .task(id: model.settings.sttLanguage) { await model.speechAssets.refresh(language: model.settings.sttLanguage) }
     }

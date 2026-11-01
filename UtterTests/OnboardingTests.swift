@@ -14,7 +14,7 @@ import Testing
         let model = AppModel(setupPresenter: presenter, initialOnboarding: onboarding)
         model.show(.dictionary)
         model.reopenMainWindow()
-        #expect(model.section == .dictionary && !model.showingSetup && presenter.shows == 2)
+        #expect(model.sidebarItem == .dictionary && !model.showingSetup && presenter.shows == 2)
         model.showSetup(at: .transcription)
         onboarding.didDictate = true
         model.reopenMainWindow()
@@ -33,9 +33,9 @@ import Testing
         #expect(model.showingSetup && onboarding.step == .permissions)
         model.finishSetup()
         presenter.isOpen = false
-        model.section = .history
+        model.sidebarItem = .history
         model.reopenMainWindow()
-        #expect(!model.showingSetup && model.section == .home)
+        #expect(!model.showingSetup && model.sidebarItem == .history)
         presenter.isOpen = false
         OnboardingState.saveRelaunchStep(.key, defaults: defaults)
         model.reopenMainWindow()
@@ -52,14 +52,24 @@ import Testing
         model.show(.history)
         #expect(model.showingSetup)
         model.finishSetup()
-        #expect(!model.showingSetup && model.section == .home)
+        #expect(!model.showingSetup && model.sidebarItem == .home)
+        #expect(model.lastSettingsSection == .general)
+        #expect(SidebarItem(section: .settings) == .settings(.general))
         for section in MainSection.allCases {
             model.show(section)
-            #expect(model.section == section && !model.showingSetup)
+            #expect(model.sidebarItem == SidebarItem(section: section, settings: model.lastSettingsSection) && !model.showingSetup)
         }
         for page in SettingsSection.allCases {
             model.show(.settings, settings: page)
-            #expect(model.section == .settings && model.settingsSection == page)
+            #expect(model.sidebarItem == .settings(page))
+        }
+        model.show(.settings)
+        #expect(model.sidebarItem == .settings(.key))
+        presenter.isOpen = false
+        model.reopenMainWindow()
+        #expect(model.sidebarItem == .settings(.key))
+        for page in SettingsSection.allCases {
+            #expect(SidebarItem.settings(page).title == "Settings — \(page.rawValue)")
         }
         model.showSetup(at: .permissions)
         #expect(model.showingSetup && model.onboarding.step == .permissions)
@@ -128,9 +138,9 @@ import Testing
         model.presentInitialWindow(permissionsReady: true)
         #expect(presenter.shows == 1 && model.showingSetup && onboarding.step == .permissions)
         model.finishSetup()
-        model.section = .history
+        model.sidebarItem = .history
         model.presentInitialWindow(permissionsReady: true)
-        #expect(presenter.shows == 2 && !model.showingSetup && model.section == .home)
+        #expect(presenter.shows == 2 && !model.showingSetup && model.sidebarItem == .home)
         model.presentInitialWindow(permissionsReady: false)
         #expect(presenter.shows == 3 && model.showingSetup && onboarding.step == .permissions)
     }
@@ -149,7 +159,7 @@ import Testing
         #expect(presenter.shows == 1)
         #expect(restored.step == .permissions)
         model.presentInitialWindow(permissionsReady: true)
-        #expect(presenter.shows == 2 && model.section == .home && !model.showingSetup)
+        #expect(presenter.shows == 2 && model.sidebarItem == .home && !model.showingSetup)
         #expect(restored.consumeRelaunchStep() == nil)
         await model.shutdown()
     }
@@ -234,7 +244,7 @@ import Testing
         let presenter = TestSetupPresenter()
         let model = AppModel(setupPresenter: presenter, initialOnboarding: onboarding)
         model.presentInitialWindow(permissionsReady: false)
-        #expect(presenter.shows == 1 && model.section == .home && !model.showingSetup)
+        #expect(presenter.shows == 1 && model.sidebarItem == .home && !model.showingSetup)
         #expect(onboarding.consumeRelaunchDestination() == nil)
     }
 

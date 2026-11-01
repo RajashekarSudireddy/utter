@@ -37,8 +37,12 @@ struct RelaunchGate {
     private(set) var relaunchShutdownComplete = false
     private var restoreWindowAfterRelaunchFailure = false
     private var activeObserver: NSObjectProtocol?
-    var section: MainSection = .home
-    var settingsSection: SettingsSection = .general
+    var sidebarItem: SidebarItem = .home {
+        didSet {
+            if case .settings(let page) = sidebarItem { lastSettingsSection = page }
+        }
+    }
+    private(set) var lastSettingsSection: SettingsSection = .general
     var showingSetup = false
 
     init(setupPresenter: (any SetupWindowPresenting)? = nil, initialOnboarding: OnboardingState? = nil,
@@ -161,7 +165,8 @@ struct RelaunchGate {
         } else if !onboarding.hasCompletedOnboarding {
             showSetup()
         } else {
-            show(.home)
+            showingSetup = false
+            setupPresenter.show(model: self)
         }
     }
     func hotkeyChanged() { pipeline.cancel(); hotkey.preset = settings.hotkey }
@@ -175,11 +180,10 @@ struct RelaunchGate {
         guard !isRelaunching else { return }
         if !onboarding.hasCompletedOnboarding { showSetup(); return }
         showingSetup = false
-        self.section = section
-        if let settings { settingsSection = settings }
+        sidebarItem = SidebarItem(section: section, settings: settings ?? lastSettingsSection)
         setupPresenter.show(model: self)
     }
-    func finishSetup() { onboarding.complete(); showingSetup = false; section = .home }
+    func finishSetup() { onboarding.complete(); showingSetup = false; sidebarItem = .home }
     func showAbout() { show(.about) }
     func prepareForRelaunch() {
         guard !isRelaunching else { return }
