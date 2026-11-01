@@ -4,6 +4,45 @@ import Testing
 @testable import Utter
 
 @MainActor struct OnboardingTests {
+    @Test func dockReopenPreservesOpenSectionAndSetup() throws {
+        let name = "utter-dock-open-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let onboarding = OnboardingState(defaults: defaults)
+        onboarding.complete()
+        let presenter = TestSetupPresenter()
+        let model = AppModel(setupPresenter: presenter, initialOnboarding: onboarding)
+        model.show(.dictionary)
+        model.reopenMainWindow()
+        #expect(model.section == .dictionary && !model.showingSetup && presenter.shows == 2)
+        model.showSetup(at: .transcription)
+        onboarding.didDictate = true
+        model.reopenMainWindow()
+        #expect(model.showingSetup && onboarding.step == .transcription && onboarding.didDictate)
+    }
+
+    @Test func dockReopenWithoutWindowUsesOnboardingAndPendingRelaunch() throws {
+        let name = "utter-dock-closed-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let onboarding = OnboardingState(defaults: defaults)
+        onboarding.next()
+        let presenter = TestSetupPresenter()
+        let model = AppModel(setupPresenter: presenter, initialOnboarding: onboarding)
+        model.reopenMainWindow()
+        #expect(model.showingSetup && onboarding.step == .permissions)
+        model.finishSetup()
+        presenter.isOpen = false
+        model.section = .history
+        model.reopenMainWindow()
+        #expect(!model.showingSetup && model.section == .home)
+        presenter.isOpen = false
+        OnboardingState.saveRelaunchStep(.key, defaults: defaults)
+        model.reopenMainWindow()
+        #expect(model.showingSetup && onboarding.step == .key)
+        #expect(onboarding.consumeRelaunchStep() == nil)
+    }
+
     @Test func navigationAndSetupCompletion() throws {
         let name = "utter-navigation-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: name))
@@ -210,9 +249,10 @@ import Testing
 
 @MainActor private final class TestSetupPresenter: SetupWindowPresenting {
     var shows = 0
+    var isOpen = false
     var conditionalRestores = 0
     var permissionRestores = 0
-    func show(model: AppModel) { shows += 1 }
+    func show(model: AppModel) { shows += 1; isOpen = true }
     func restoreIfNeeded() { conditionalRestores += 1 }
     func restoreAfterPermission() { permissionRestores += 1 }
 }

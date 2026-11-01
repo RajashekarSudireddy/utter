@@ -99,6 +99,17 @@ import SwiftUI
         else if !onboarding.hasCompletedOnboarding { showSetup() }
         else if !permissionsReady { showSetup(at: .permissions) }
     }
+    func reopenMainWindow() {
+        if setupPresenter.isOpen {
+            setupPresenter.show(model: self)
+        } else if let step = onboarding.consumeRelaunchStep() {
+            showSetup(at: step)
+        } else if !onboarding.hasCompletedOnboarding {
+            showSetup()
+        } else {
+            show(.home)
+        }
+    }
     func hotkeyChanged() { pipeline.cancel(); hotkey.preset = settings.hotkey }
     func showSetup(at step: OnboardingState.Step? = nil) {
         onboarding.reopen(at: step, permissionsReady: permissions.ready)
@@ -126,6 +137,7 @@ import SwiftUI
 }
 
 @MainActor protocol SetupWindowPresenting: AnyObject {
+    var isOpen: Bool { get }
     func show(model: AppModel)
     func restoreIfNeeded()
     func restoreAfterPermission()
@@ -136,7 +148,7 @@ import SwiftUI
     private let focus: any SetupWindowFocus
     private let policy: WindowActivationCoordinator
     private var window: NSWindow?
-    private var isOpen = false
+    private(set) var isOpen = false
     private var deactivateObserver: NSObjectProtocol?
 
     init(policy: WindowActivationCoordinator, focus: (any SetupWindowFocus)? = nil) {
