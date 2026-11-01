@@ -71,7 +71,10 @@ struct MainWindowView: View {
                     Spacer()
                     if model.permissions.relaunchError != nil {
                         Button("Try Again") { retryRelaunch() }
-                        Button("Quit and reopen Utter") { retryRelaunch() }
+                        VStack {
+                            Text("Then open Utter again from Applications.").font(.caption)
+                            Button("Quit Utter") { model.quitForManualReopen() }
+                        }
                     } else {
                         Button("Restart Utter to finish enabling the hotkey") { retryRelaunch() }
                     }

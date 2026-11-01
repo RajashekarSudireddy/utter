@@ -87,6 +87,32 @@ import Testing
         await model.shutdown()
     }
 
+    @Test func manualQuitSavesDestinationWithoutOpeningReplacement() async throws {
+        let name = "utter-manual-quit-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let onboarding = OnboardingState(defaults: defaults)
+        onboarding.complete()
+        let events = RelaunchEvents()
+        let system = TestPermissionSystem()
+        system.onOpen = { events.values.append("open") }
+        let permissions = PermissionManager(system: system, defaults: defaults)
+        let presenter = RelaunchTestPresenter(events: events)
+        let model = AppModel(setupPresenter: presenter, initialOnboarding: onboarding,
+                             permissionManager: permissions, relaunchUI: RelaunchTestUI(events: events))
+        model.showSetup(at: .key)
+        events.values.removeAll()
+        model.quitForManualReopen()
+        #expect(events.values == ["terminate"])
+        #expect(onboarding.consumeRelaunchDestination() == .setup(.key))
+        model.finishSetup()
+        events.values.removeAll()
+        model.quitForManualReopen()
+        #expect(events.values == ["terminate"])
+        #expect(onboarding.consumeRelaunchDestination() == .home)
+        await model.shutdown()
+    }
+
     @Test func retriesTapThenRelaunchesOnceAndNeverDuringRecording() throws {
         let name = "utter-auto-relaunch-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: name))

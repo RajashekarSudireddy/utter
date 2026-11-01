@@ -38,6 +38,12 @@ import Observation
         defaults.set(-1, forKey: relaunchKey)
         defaults.synchronize()
     }
+    func saveRelaunchDestination(_ destination: RelaunchDestination) {
+        switch destination {
+        case .setup(let step): Self.saveRelaunchStep(step, defaults: defaults)
+        case .home: Self.saveRelaunchHome(defaults: defaults)
+        }
+    }
     static func clearRelaunchStep(defaults: UserDefaults = .standard) {
         defaults.removeObject(forKey: relaunchKey)
         defaults.synchronize()

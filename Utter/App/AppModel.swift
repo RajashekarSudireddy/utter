@@ -197,7 +197,11 @@ struct RelaunchGate {
         if restoreWindowAfterRelaunchFailure { setupPresenter.show(model: self) }
         permissions.start()
     }
-    func quit() { NSApp.terminate(nil) }
+    func quitForManualReopen() {
+        onboarding.saveRelaunchDestination(showingSetup ? .setup(onboarding.step) : .home)
+        quit()
+    }
+    func quit() { relaunchUI.terminate() }
     func shutdown() async {
         if let activeObserver { NotificationCenter.default.removeObserver(activeObserver) }
         permissions.onWillRelaunch = nil
