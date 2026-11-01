@@ -64,6 +64,22 @@ struct MainWindowView: View {
     }
 }
 
+struct TranscriptionReadiness: Equatable {
+    let title: String
+    let ready: Bool
+    let settings: SettingsSection
+
+    static func rows(engine: TranscriptionSelection, speechReady: Bool, keyReady: Bool) -> [Self] {
+        switch engine {
+        case .onDevice:
+            return [Self(title: "Speech assets", ready: speechReady, settings: .transcription),
+                    Self(title: "OpenRouter key (optional)", ready: keyReady, settings: .key)]
+        case .openRouter:
+            return [Self(title: "OpenRouter key (required)", ready: keyReady, settings: .key)]
+        }
+    }
+}
+
 struct HomeView: View {
     let model: AppModel
     @State private var trial = ""
@@ -82,8 +98,9 @@ struct HomeView: View {
                         readiness("Microphone", ready: model.permissions.microphone) { model.showSetup(at: .permissions) }
                         readiness("Accessibility", ready: model.permissions.accessibility) { model.showSetup(at: .permissions) }
                         readiness("Input Monitoring", ready: model.permissions.inputMonitoring) { model.showSetup(at: .permissions) }
-                        readiness("Speech assets", ready: speechReady) { model.show(.settings, settings: .transcription) }
-                        readiness("OpenRouter key (optional)", ready: keyReady) { model.show(.settings, settings: .key) }
+                        ForEach(TranscriptionReadiness.rows(engine: model.settings.sttEngine, speechReady: speechReady, keyReady: keyReady), id: \.title) { row in
+                            readiness(row.title, ready: row.ready) { model.show(.settings, settings: row.settings) }
+                        }
                     }.padding(8)
                 }
                 GroupBox("Dictation") {
