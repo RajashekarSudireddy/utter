@@ -5,7 +5,7 @@ import SwiftUI
 @MainActor @Observable final class AppModel {
     let settings = AppSettings()
     let permissions = PermissionManager()
-    let keychain = KeychainStore()
+    let apiKeyStore = APIKeyStore()
     let hotkey = HotkeyMonitor()
     let overlay = RecordingOverlay()
     let recorder = AudioRecorder()
@@ -15,8 +15,8 @@ import SwiftUI
 
     init() {
         pipeline = DictationPipeline(recorder: recorder,
-                                     transcription: OpenRouterTranscriptionEngine(settings: settings, keychain: keychain),
-                                     cleanup: SelectedCleanupEngine(settings: settings.cleanup, keychain: keychain), inserter: TextInserter(),
+                                     transcription: OpenRouterTranscriptionEngine(settings: settings, apiKeyStore: apiKeyStore),
+                                     cleanup: SelectedCleanupEngine(settings: settings.cleanup, apiKeyStore: apiKeyStore), inserter: TextInserter(),
                                      postprocess: { [personalData] in personalData.replace($0) }) {
             guard let app = NSWorkspace.shared.frontmostApplication,
                   app.bundleIdentifier != Bundle.main.bundleIdentifier else { return nil }

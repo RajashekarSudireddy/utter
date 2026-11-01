@@ -49,6 +49,6 @@ import Testing
         defer { defaults.removePersistentDomain(forName: name) }
         let settings = CleanupSettings(defaults: defaults)
         settings.engine = .off
-        #expect(try await SelectedCleanupEngine(settings: settings, keychain: KeychainStore()).clean(raw, context: context) == raw)
+        #expect(try await SelectedCleanupEngine(settings: settings, apiKeyStore: APIKeyStore(storage: FakeAPIKeyStorage())).clean(raw, context: context) == raw)
     }
 }

@@ -3,9 +3,10 @@ import ServiceManagement
 
 struct SettingsView: View {
     @Bindable var settings: AppSettings
-    let keychain: KeychainStore
+    let apiKeyStore: APIKeyStore
     var onHotkeyChange: () -> Void
     @State private var key = ""
+    @State private var keyMessage = ""
     @State private var message = ""
     @State private var models: [STTModel] = []
     @State private var loading = false
@@ -14,16 +15,19 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Section("OpenRouter") {
-                SecureField("API key", text: $key, prompt: Text("Enter a key to save or replace"))
+                SecureField("API key", text: $key, prompt: Text("Enter your OpenRouter API key"))
                     .textContentType(.password)
                 HStack {
                     Button("Save Key") { saveKey() }.disabled(key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     Button("Remove Key") {
-                        do { try keychain.save(""); key = ""; message = "API key removed." }
-                        catch { message = error.localizedDescription }
+                        do { try apiKeyStore.save(""); key = ""; keyMessage = "API key removed." }
+                        catch { keyMessage = error.localizedDescription }
                     }
                 }
-                Text("Stored in your login Keychain. Recordings are sent to OpenRouter for transcription.")
+                if !keyMessage.isEmpty {
+                    Text(keyMessage).font(.callout).accessibilityAddTraits(.updatesFrequently)
+                }
+                Text("Stored in a private file on this Mac. Recordings are sent to OpenRouter for transcription.")
                     .font(.caption).foregroundStyle(.secondary)
                 Picker("Transcription model", selection: $settings.sttModel) {
                     if !models.contains(where: { $0.id == settings.sttModel }) {
@@ -65,14 +69,14 @@ struct SettingsView: View {
         .formStyle(.grouped).padding(12).frame(width: 550, height: 590)
         .onAppear { NSApp.activate() }
         .task {
-            do { message = try keychain.read().isEmpty ? "No API key saved." : "API key is saved in Keychain." }
-            catch { message = error.localizedDescription }
+            do { keyMessage = try apiKeyStore.read().isEmpty ? "Enter your OpenRouter API key." : "API key saved." }
+            catch { keyMessage = error.localizedDescription }
             await loadModels()
         }
     }
     private func saveKey() {
-        do { try keychain.save(key); key = ""; message = "API key saved in Keychain." }
-        catch { message = error.localizedDescription }
+        do { try apiKeyStore.save(key); key = ""; keyMessage = "API key saved." }
+        catch { keyMessage = error.localizedDescription }
     }
     private func loadModels() async {
         loading = true

@@ -50,7 +50,9 @@ Utter opens a permission checklist and checks status every second. Use **Request
 
 System Settings → Privacy & Security contains all three. macOS may require a restart of Utter after a grant. The listener retries automatically while the app runs; the checklist reports when it is unavailable. The menu’s **Permissions…** opens this window again.
 
-Open **Utter → Settings…**, enter an OpenRouter API key, and click **Save Key**. It is stored in the login Keychain, never in UserDefaults or source files. Remove Key deletes it. The STT model defaults to `openai/gpt-4o-mini-transcribe`; the picker fetches choices from `GET /api/v1/models?output_modalities=transcription`. If discovery fails, your saved model remains selected. Launch at login uses `SMAppService`; use a stable copy of the app in Applications for normal use and approve it in Login Items if macOS asks.
+Open **Utter → Settings…**, enter an OpenRouter API key, and click **Save Key**. It is stored at `~/Library/Application Support/com.rajashekar.utter/openrouter-key` as plaintext, protected by owner-only file permissions (`0600`) in a private directory (`0700`), alongside `PersonalData.store`. It is read once at launch and cached in memory; Save Key and Remove Key update the running app immediately. Remove Key deletes the file, or quit Utter and delete that file manually. It is never stored in UserDefaults or source files. The STT model defaults to `openai/gpt-4o-mini-transcribe`; the picker fetches choices from `GET /api/v1/models?output_modalities=transcription`. If discovery fails, your saved model remains selected. Launch at login uses `SMAppService`; use a stable copy of the app in Applications for normal use and approve it in Login Items if macOS asks.
+
+Existing installations must enter the key once again: Utter never reads or deletes the old Keychain item automatically, so launch, Settings, and dictation cannot trigger API-key Keychain password dialogs, including after ad-hoc rebuilds. To remove the unused old item manually, open **Keychain Access**, search the login keychain for `com.rajashekar.utter.openrouter` (account `api-key`), and delete that item.
 
 ## Dictation
 
@@ -79,11 +81,11 @@ The optional hints seam uses documented `provider.options` prompts for OpenAI/Gr
 
 - `Hotkey/`: pure `HotkeyGesture` timing reducer, with `HotkeyMonitor` adapting CGEventTap events and a monotonic timer.
 - `Audio/`: `AudioRecording` and `AudioRecorder`; capture writes on a serial queue with a stop barrier before upload.
-- `Transcription/`: `TranscriptionEngine`, request builder/decoder, OpenRouter transport and model discovery. API keys live in `Settings/KeychainStore`.
+- `Transcription/`: `TranscriptionEngine`, request builder/decoder, OpenRouter transport and model discovery. API keys use the shared launch cache in `Settings/APIKeyStore` and private `FileAPIKeyStorage`.
 - `Cleanup/`: `CleanupEngine.clean(_:context:)` with app bundle ID, name, process ID, and hints. M1 uses `PassthroughCleanupEngine`.
 - `Insertion/`: multi-item/type `PasteboardSnapshot` and `TextInserter`.
 - `Pipeline/`: injected dependencies, explicit idle → recording → transcribing → cleaning → inserting → idle/error states. Cancellation invalidates stale responses. `start(hints:)` supplies optional vocabulary to both engines. `onCompleted(DictationCompleted)` exposes raw/cleaned text, app context, and timestamp after successful insertion for M2 history.
-- `Settings/AppSettings`: the single settings store for model and hotkey. Keychain and the system login service own secrets and login registration respectively.
+- `Settings/AppSettings`: the single settings store for model and hotkey. The private API-key file and the system login service own key persistence and login registration respectively.
 - `App/`, `UI/`: composition, menu, permission onboarding, non-activating overlay.
 
 Open **History…** from the menu to search raw and cleaned text, browse dictations grouped by day, compare both texts, copy, delete, or clear all with confirmation. Only successful insertions are saved. The menu’s **Copy: [last transcript]** remains available even when insertion fails or history is Off.
@@ -97,6 +99,8 @@ LLM cleanup and per-app tone are owned by the separate M2a milestone.
 
 Swift Testing also verifies synthetic 48 kHz stereo audio converts to a readable mono 16 kHz, 16-bit little-endian PCM WAV file with the expected byte size and `wav` request format. It covers the pipeline state sequence, duplicate input, captured app/hints, cancellation and late responses, shutdown during transcription and clipboard restoration (including previously cancelled work), error recovery, recording timeout, failed insertion, hotkey timing/locking, OpenRouter JSON and errors, and pasteboard item/type preservation and concurrent-copy protection. Tests use mocks and private pasteboards; they do not record audio or paste into your apps.
 
+API-key tests cover trimmed file round-trips, atomic replacement, `0600` file / `0700` directory permissions, empty-key deletion, cached read errors, failed saves, and exactly one persistence read across repeated transcription and cleanup requests, including live Save/Remove updates and unchanged missing-key errors.
+
 The dictionary/history tests additionally cover replacement boundaries, case, punctuation, overlapping terms, non-cascading rules, hint limits and order, in-memory SwiftData CRUD/reload, successful-completion persistence, raw/cleaned search, and all retention modes.
 
 Manual checklist (requires a person, real microphone, API key, and permissions):
@@ -107,7 +111,7 @@ Manual checklist (requires a person, real microphone, API key, and permissions):
 - [ ] Confirm History stays closed at launch and the menu’s last-transcript copy still works with history Off.
 - [ ] Development-signed app retains Accessibility permission across rebuilds; no Dock icon.
 - [ ] First launch shows the checklist; all grants update live; denied/revoked permissions recover after restart.
-- [ ] Save/replace/remove the API key; refresh models; change models; toggle launch at login.
+- [ ] Save/replace/remove the API key; refresh models; change models; toggle launch at login. After an ad-hoc rebuild, launch, open Settings, and dictate repeatedly: no API-key password or Keychain dialogs.
 - [ ] In TextEdit, hold Right Option and release: meter responds, pill keeps focus in TextEdit, transcript pastes.
 - [ ] A short tap does nothing; double-tap locks; another tap stops; all four presets work.
 - [ ] Esc cancels recording and in-flight transcription; no delayed text appears.

@@ -6,9 +6,9 @@ import Foundation
     let openRouter: OpenRouterCleanupEngine
     let onDevice: AppleFoundationModelsCleanupEngine
 
-    init(settings: CleanupSettings, keychain: KeychainStore) {
+    init(settings: CleanupSettings, apiKeyStore: APIKeyStore) {
         self.settings = settings
-        openRouter = OpenRouterCleanupEngine(settings: settings, keychain: keychain)
+        openRouter = OpenRouterCleanupEngine(settings: settings, apiKeyStore: apiKeyStore)
         onDevice = AppleFoundationModelsCleanupEngine(settings: settings)
     }
 
