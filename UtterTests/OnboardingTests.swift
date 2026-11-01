@@ -4,6 +4,28 @@ import Testing
 @testable import Utter
 
 @MainActor struct OnboardingTests {
+    @Test func navigationAndSetupCompletion() throws {
+        let name = "utter-navigation-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let presenter = TestSetupPresenter()
+        let model = AppModel(setupPresenter: presenter, initialOnboarding: OnboardingState(defaults: defaults))
+        model.show(.history)
+        #expect(model.showingSetup)
+        model.finishSetup()
+        #expect(!model.showingSetup && model.section == .home)
+        for section in MainSection.allCases {
+            model.show(section)
+            #expect(model.section == section && !model.showingSetup)
+        }
+        for page in SettingsSection.allCases {
+            model.show(.settings, settings: page)
+            #expect(model.section == .settings && model.settingsSection == page)
+        }
+        model.showSetup(at: .permissions)
+        #expect(model.showingSetup && model.onboarding.step == .permissions)
+    }
+
     @Test func completionPersistsOnlyWhenFinishedAndSetupCanReopen() throws {
         let name = "utter-onboarding-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: name))
@@ -125,11 +147,11 @@ import Testing
         let model = AppModel(setupPresenter: presenter)
         presenter.show(model: model)
         // Simulate the OS ordering out the still-open window after a prompt.
-        NSApp.windows.first { $0.title == "Utter Setup" }?.orderOut(nil)
+        NSApp.windows.first { $0.title == "Utter" }?.orderOut(nil)
         presenter.restoreAfterPermission()
         #expect(focus.frontRegardless == 1)
         #expect(focus.recoveries == 0)
-        NSApp.windows.first { $0.title == "Utter Setup" }?.close()
+        NSApp.windows.first { $0.title == "Utter" }?.close()
     }
 
     @Test func activationPolicyTracksAllOpenWindows() {

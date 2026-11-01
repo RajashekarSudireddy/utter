@@ -2,6 +2,7 @@ import SwiftUI
 import ServiceManagement
 
 struct SettingsView: View {
+    var page: SettingsSection = .general
     @Bindable var settings: AppSettings
     let apiKeyStore: APIKeyStore
     let speechAssets: SpeechAssetSettings
@@ -14,10 +15,11 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            Section("OpenRouter") {
+            if page == .key { Section("OpenRouter") {
                 OpenRouterKeyView(store: apiKeyStore)
             }
-            Section("Transcription") {
+            }
+            if page == .transcription { Section("Transcription") {
                 Picker("STT engine", selection: $settings.sttEngine) {
                     ForEach(TranscriptionSelection.allCases) { Text($0.title).tag($0) }
                 }
@@ -61,7 +63,9 @@ struct SettingsView: View {
                     if loading { ProgressView().controlSize(.small) }
                 }
             }
-            CleanupSettingsView(settings: settings.cleanup)
+            }
+            if page == .cleanup { CleanupSettingsView(settings: settings.cleanup) }
+            if page == .general {
             Section("Dictation") {
                 Picker("Hotkey", selection: $settings.hotkey) {
                     ForEach(HotkeyPreset.allCases) { Text($0.title).tag($0) }
@@ -85,9 +89,10 @@ struct SettingsView: View {
                         } catch { message = error.localizedDescription; launchAtLogin = SMAppService.mainApp.status == .enabled }
                     }
             }
+            }
             if !message.isEmpty { Text(message).font(.callout).textSelection(.enabled).accessibilityAddTraits(.updatesFrequently) }
         }
-        .formStyle(.grouped).padding(12).frame(width: 550, height: 590)
+        .formStyle(.grouped).padding(12)
         .onAppear { NSApp.activate() }
         .task {
             await loadModels()

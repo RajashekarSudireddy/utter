@@ -28,7 +28,7 @@ struct SetupView: View {
                 }
                 Spacer()
                 if flow.step == .tryIt {
-                    Button(flow.didDictate ? "Finish Setup" : "Finish for Now") { flow.complete(); close() }
+                    Button(flow.didDictate ? "Finish Setup" : "Finish for Now") { close() }
                         .buttonStyle(.borderedProminent)
                 } else {
                     Button(flow.step == .key && (try? model.apiKeyStore.read().isEmpty) != false ? "Skip for Now" : "Continue") { flow.next() }
@@ -36,7 +36,7 @@ struct SetupView: View {
                 }
             }
         }
-        .padding(28).frame(width: 580, height: 640)
+        .padding(28).frame(maxWidth: 720, maxHeight: .infinity)
         .onChange(of: flow.step, initial: true) { _, step in
             trialFocused = step == .tryIt
             if step == .tryIt { trialText = "" }

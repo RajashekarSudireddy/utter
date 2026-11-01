@@ -19,8 +19,9 @@ import SwiftUI
     let windowPolicy = WindowActivationCoordinator()
     private let setupPresenter: any SetupWindowPresenting
     private var activeObserver: NSObjectProtocol?
-    private var aboutWindow: NSWindow?
-    private var aboutCloseObserver: NSObjectProtocol?
+    var section: MainSection = .home
+    var settingsSection: SettingsSection = .general
+    var showingSetup = false
 
     init(setupPresenter: (any SetupWindowPresenting)? = nil, initialOnboarding: OnboardingState? = nil) {
         self.onboarding = initialOnboarding ?? OnboardingState()
@@ -35,9 +36,9 @@ import SwiftUI
                                      transcription: transcription,
                                      cleanup: SelectedCleanupEngine(settings: settings.cleanup, apiKeyStore: apiKeyStore, session: session), inserter: TextInserter(),
                                      postprocess: { [personalData] in personalData.replace($0) },
-                                     cleanupEnabled: { [settings] in settings.cleanup.engine != .off }) { [onboarding] in
+                                     cleanupEnabled: { [settings] in settings.cleanup.engine != .off }) {
             guard let app = NSWorkspace.shared.frontmostApplication,
-                  (app.bundleIdentifier != Bundle.main.bundleIdentifier || (onboarding.step == .tryIt && NSApp.keyWindow?.title == "Utter Setup")) else { return nil }
+                  (app.bundleIdentifier != Bundle.main.bundleIdentifier || NSApp.keyWindow?.identifier?.rawValue == "UtterMainWindow") else { return nil }
             return .init(bundleID: app.bundleIdentifier, appName: app.localizedName ?? "App", processID: app.processIdentifier)
         }
         pipeline.onCompleted = { [weak self] completed in
@@ -101,28 +102,21 @@ import SwiftUI
     func hotkeyChanged() { pipeline.cancel(); hotkey.preset = settings.hotkey }
     func showSetup(at step: OnboardingState.Step? = nil) {
         onboarding.reopen(at: step, permissionsReady: permissions.ready)
+        showingSetup = true
         setupPresenter.show(model: self)
     }
-    func showAbout() {
-        if aboutWindow == nil {
-            let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 420, height: 360),
-                                  styleMask: [.titled, .closable], backing: .buffered, defer: false)
-            window.title = "About Utter"
-            window.isReleasedWhenClosed = false
-            window.contentView = NSHostingView(rootView: AboutView())
-            window.center(); aboutWindow = window
-            aboutCloseObserver = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.windowPolicy.close("about") }
-            }
-        }
-        windowPolicy.open("about")
-        NSApp.activate()
-        aboutWindow?.makeKeyAndOrderFront(nil)
+    func show(_ section: MainSection, settings: SettingsSection? = nil) {
+        if !onboarding.hasCompletedOnboarding { showSetup(); return }
+        showingSetup = false
+        self.section = section
+        if let settings { settingsSection = settings }
+        setupPresenter.show(model: self)
     }
+    func finishSetup() { onboarding.complete(); showingSetup = false; section = .home }
+    func showAbout() { show(.about) }
     func quit() { NSApp.terminate(nil) }
     func shutdown() async {
         if let activeObserver { NotificationCenter.default.removeObserver(activeObserver) }
-        if let aboutCloseObserver { NotificationCenter.default.removeObserver(aboutCloseObserver) }
         permissions.onMicrophoneRequestCompleted = nil
         permissions.onRefresh = nil
         permissions.stop()
@@ -155,19 +149,22 @@ import SwiftUI
     }
     func show(model: AppModel) {
         if window == nil {
-            let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 580, height: 640),
-                                  styleMask: [.titled, .closable], backing: .buffered, defer: false)
-            window.title = "Utter Setup"
+            let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 1000, height: 680),
+                                  styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+            window.title = "Utter"
+            window.identifier = NSUserInterfaceItemIdentifier("UtterMainWindow")
+            window.minSize = NSSize(width: 900, height: 600)
+            if !window.setFrameUsingName("UtterMainWindow") { window.center() }
+            window.setFrameAutosaveName("UtterMainWindow")
             window.isReleasedWhenClosed = false
             window.hidesOnDeactivate = false
             window.collectionBehavior.insert(.moveToActiveSpace)
             window.delegate = self
-            window.contentView = NSHostingView(rootView: SetupView(model: model, close: { [weak window] in window?.close() }))
-            window.center()
+            window.contentView = NSHostingView(rootView: MainWindowView(model: model))
             self.window = window
         }
         isOpen = true
-        policy.open("setup")
+        policy.open("main")
         logger.notice("Showing Setup")
         NSApp.activate()
         window?.makeKeyAndOrderFront(nil)
@@ -190,7 +187,7 @@ import SwiftUI
     }
     func windowWillClose(_ notification: Notification) {
         isOpen = false
-        policy.close("setup")
+        policy.close("main")
         logger.notice("Setup closed")
     }
     deinit {

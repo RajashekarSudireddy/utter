@@ -51,7 +51,7 @@ import SwiftData
         try change { context in
             context.insert(DictationRecord(timestamp: completed.timestamp, rawText: completed.raw,
                                             cleanedText: completed.cleaned, appName: completed.app.appName,
-                                            bundleID: completed.app.bundleID, cleanupStatus: completed.cleanupStatus,
+                                            bundleID: completed.app.bundleID, durationSeconds: completed.durationSeconds, cleanupStatus: completed.cleanupStatus,
                                             latency: completed.latency))
             try prune(in: context, now: now)
         }

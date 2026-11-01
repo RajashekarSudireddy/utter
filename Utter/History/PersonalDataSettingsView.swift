@@ -2,13 +2,10 @@ import SwiftUI
 
 struct PersonalDataSettingsView: View {
     @Environment(PersonalDataStore.self) private var store
-    @State private var showingDictionary = false
 
     var body: some View {
         @Bindable var settings = store.settings
         Section("Dictionary & History") {
-            Button("Dictionary…") { showingDictionary = true }.disabled(!store.available)
-                .sheet(isPresented: $showingDictionary) { DictionaryView(store: store) }
             Picker("Keep history", selection: $settings.retention) {
                 ForEach(HistoryRetention.allCases) { Text($0.title).tag($0) }
             }

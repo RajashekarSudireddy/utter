@@ -2,9 +2,12 @@
 
 Hold a key, speak, and paste polished text into any Mac app.
 
-<!-- TODO: Add a real demo recording at docs/images/demo.gif, then embed it here. -->
+<!-- TODO: Add screenshots of the unified Home and Setup screens and a demo recording. -->
 
 ## Features
+
+- **One main window:** Home, History, Dictionary, Settings, and About in a sidebar, with setup built in.
+- **Home dashboard:** readiness, a dictation trial, and history-based usage and time-saved estimates.
 
 - **Hold-to-talk anywhere:** dictate into the app you're already using.
 - **Live on-device transcription:** Apple speech processes audio while you speak.
@@ -27,7 +30,7 @@ Hold a key, speak, and paste polished text into any Mac app.
 3. If macOS blocks the first open, go to **System Settings → Privacy & Security → Open Anyway**, then confirm **Open**. Utter is a free app distributed without an Apple Developer ID signature or notarization, so macOS cannot verify its developer. This approval is a one-time step for that installation; an update may prompt again.
 4. In Utter's permission checklist, grant **Microphone**, **Accessibility**, and **Input Monitoring** under **System Settings → Privacy & Security**. Quit and reopen Utter if requested.
 
-Utter lives in the menu bar; it has no Dock icon. See [Updating](#updating) for permission steps after replacing the app.
+Utter starts in the menu bar. Its Dock icon appears while the main window is open. See [Updating](#updating) for permission steps after replacing the app.
 
 ## Install from source
 
@@ -60,9 +63,10 @@ The menu bar shows the current status and offers:
 
 - **Copy: [last transcript]** — recover the latest prepared text, including after a failed paste.
 - **Cancel Dictation** — available while work is active.
+- **Open Utter** — open the Home dashboard.
 - **History…** — search, compare, copy, delete, or clear saved dictations.
-- **Settings…** — engines, models, language, hotkey, dictionary, app tones, history retention, and launch at login.
-- **Permissions…** — reopen the permission checklist.
+- **Settings…** — engines, models, language, hotkey, app tones, history retention, and launch at login.
+- **Setup…** — reopen the setup and permission checklist.
 - **Quit Utter** — cancel work and finish temporary-file deletion and clipboard restoration before exiting.
 
 Keep the original app and insertion point open. Utter remembers the app, not a particular document or selection. Your clipboard is restored about 350 ms after paste unless you copied something new. Secure fields and apps that reject synthetic paste may require manual copy from the menu.
@@ -76,7 +80,7 @@ Utter uses free, unsigned DMG distribution with ad-hoc code signing. The signatu
 3. Open **System Settings → Privacy & Security → Accessibility**. Turn Utter's access off, then on.
 4. Do the same under **Privacy & Security → Input Monitoring**.
 5. If either toggle does not stick, select the stale **Utter** entry, click **−** to remove it, then **+** and select the new **`/Applications/Utter.app`**. Enable its toggle. Repeat for the other permission if needed.
-6. Quit and reopen Utter. Check **Permissions…**, including Microphone if macOS requests it again.
+6. Quit and reopen Utter. Check **Setup…**, including Microphone if macOS requests it again.
 
 ## Choosing models / speed
 
