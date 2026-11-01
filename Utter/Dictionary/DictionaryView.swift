@@ -19,7 +19,7 @@ struct DictionaryView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
-                Text("Dictionary").font(.title2).bold()
+                Text("Dictionary").font(.headline).foregroundStyle(.secondary)
                 Spacer()
             }
             Text("Add names and vocabulary to help transcription. Set “Write as” to replace a whole word or phrase after cleanup.")

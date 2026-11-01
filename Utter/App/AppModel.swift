@@ -43,6 +43,7 @@ struct RelaunchGate {
         }
     }
     private(set) var lastSettingsSection: SettingsSection = .general
+    private(set) var lastDictation: DictationCompleted?
     var showingSetup = false
 
     init(setupPresenter: (any SetupWindowPresenting)? = nil, initialOnboarding: OnboardingState? = nil,
@@ -68,6 +69,7 @@ struct RelaunchGate {
         }
         pipeline.onCompleted = { [weak self] completed in
             guard let self else { return }
+            lastDictation = completed
             if completed.app.bundleID == Bundle.main.bundleIdentifier, onboarding.step == .tryIt { onboarding.didDictate = true }
             if let notice = settings.cleanup.takeMissingKeyNotice(for: completed.cleanupStatus) {
                 overlay.showNotice(notice, duration: .seconds(6))
