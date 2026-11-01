@@ -11,7 +11,7 @@ All notable changes to Utter are documented here, following [Keep a Changelog](h
 
 ### Changed
 
-- The Dock icon appears while the main window is open; Utter otherwise stays in the menu bar.
+- The main window opens on every launch, including at login. The Dock icon appears while it is open; closing it keeps Utter running in the menu bar.
 
 ## [0.1.0] - Unreleased
 

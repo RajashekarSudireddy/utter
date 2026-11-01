@@ -30,7 +30,7 @@ Hold a key, speak, and paste polished text into any Mac app.
 3. If macOS blocks the first open, go to **System Settings → Privacy & Security → Open Anyway**, then confirm **Open**. Utter is a free app distributed without an Apple Developer ID signature or notarization, so macOS cannot verify its developer. This approval is a one-time step for that installation; an update may prompt again.
 4. In Utter's permission checklist, grant **Microphone**, **Accessibility**, and **Input Monitoring** under **System Settings → Privacy & Security**. Quit and reopen Utter if requested.
 
-Utter starts in the menu bar. Its Dock icon appears while the main window is open. See [Updating](#updating) for permission steps after replacing the app.
+Utter opens its main window at launch, including when launched at login. Its Dock icon appears while the window is open; closing the window keeps Utter running in the menu bar. See [Updating](#updating) for permission steps after replacing the app.
 
 ## Install from source
 
@@ -52,6 +52,8 @@ Follow the installer output, then grant the same permissions as the DMG build. F
 Text cleanup with an economical model can cost a few cents per hour of dictation; this is an estimate, not a fixed rate. Cloud STT adds audio charges, and model choice, usage, and retries affect the total. Check [current model prices](https://openrouter.ai/models) and [Choosing models / speed](#choosing-models--speed). Use **Remove Key** in Settings to delete the saved key.
 
 ## Using Utter
+
+Utter opens Home at launch, or Setup when onboarding or permissions need attention. Close the window to keep dictating from the menu bar; choose **Open Utter** to reopen it.
 
 1. Focus a text field in another app.
 2. Hold **Right Option**, wait for the recording pill (about 150 ms), then speak.

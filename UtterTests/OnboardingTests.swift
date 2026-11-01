@@ -117,6 +117,24 @@ import Testing
         #expect(completed.step == .permissions)
     }
 
+    @Test func launchAlwaysShowsHomeOrSetup() throws {
+        let name = "utter-launch-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let onboarding = OnboardingState(defaults: defaults)
+        onboarding.next()
+        let presenter = TestSetupPresenter()
+        let model = AppModel(setupPresenter: presenter, initialOnboarding: onboarding)
+        model.presentInitialWindow(permissionsReady: true)
+        #expect(presenter.shows == 1 && model.showingSetup && onboarding.step == .permissions)
+        model.finishSetup()
+        model.section = .history
+        model.presentInitialWindow(permissionsReady: true)
+        #expect(presenter.shows == 2 && !model.showingSetup && model.section == .home)
+        model.presentInitialWindow(permissionsReady: false)
+        #expect(presenter.shows == 3 && model.showingSetup && onboarding.step == .permissions)
+    }
+
     @Test func relaunchReopensStepAfterCompletedOnboarding() async throws {
         let name = "utter-relaunch-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: name))
@@ -127,11 +145,11 @@ import Testing
         let restored = OnboardingState(defaults: try #require(UserDefaults(suiteName: name)))
         let presenter = TestSetupPresenter()
         let model = AppModel(setupPresenter: presenter, initialOnboarding: restored)
-        model.presentInitialSetup(permissionsReady: true)
+        model.presentInitialWindow(permissionsReady: true)
         #expect(presenter.shows == 1)
         #expect(restored.step == .permissions)
-        model.presentInitialSetup(permissionsReady: true)
-        #expect(presenter.shows == 1)
+        model.presentInitialWindow(permissionsReady: true)
+        #expect(presenter.shows == 2 && model.section == .home && !model.showingSetup)
         #expect(restored.consumeRelaunchStep() == nil)
         await model.shutdown()
     }

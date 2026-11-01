@@ -92,12 +92,13 @@ import SwiftUI
     func start() {
         do { try personalData.prune() } catch { personalData.errorMessage = error.localizedDescription }
         permissions.start()
-        presentInitialSetup(permissionsReady: permissions.ready)
+        presentInitialWindow(permissionsReady: permissions.ready)
     }
-    func presentInitialSetup(permissionsReady: Bool) {
+    func presentInitialWindow(permissionsReady: Bool) {
         if let step = onboarding.consumeRelaunchStep() { showSetup(at: step) }
         else if !onboarding.hasCompletedOnboarding { showSetup() }
         else if !permissionsReady { showSetup(at: .permissions) }
+        else { show(.home) }
     }
     func reopenMainWindow() {
         if setupPresenter.isOpen {
