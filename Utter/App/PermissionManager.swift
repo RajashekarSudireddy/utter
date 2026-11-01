@@ -7,12 +7,20 @@ import Observation
     private(set) var accessibility = false
     private(set) var inputMonitoring = false
     private(set) var tapAvailable = false
+    private(set) var accessibilityRequested: Bool
+    private(set) var inputMonitoringRequested: Bool
     var onRefresh: (() -> Bool)?
     var onMicrophoneRequestCompleted: (() -> Void)?
     private let system: any PermissionSystem
+    private let defaults: UserDefaults
     private var timer: Timer?
 
-    init(system: (any PermissionSystem)? = nil) { self.system = system ?? AppKitPermissionSystem() }
+    init(system: (any PermissionSystem)? = nil, defaults: UserDefaults = .standard) {
+        self.system = system ?? AppKitPermissionSystem()
+        self.defaults = defaults
+        accessibilityRequested = defaults.bool(forKey: "permissions.accessibilityRequested")
+        inputMonitoringRequested = defaults.bool(forKey: "permissions.inputMonitoringRequested")
+    }
     var ready: Bool { microphone && accessibility && inputMonitoring && tapAvailable }
     var needsRelaunch: Bool { inputMonitoring && !tapAvailable }
 
@@ -33,14 +41,18 @@ import Observation
         Task { _ = await AVCaptureDevice.requestAccess(for: .audio); refresh(); onMicrophoneRequestCompleted?() }
     }
     func requestAccessibility() {
+        guard !system.accessibilityGranted() else { return }
+        if accessibilityRequested { openPane("Privacy_Accessibility"); return }
+        accessibilityRequested = true
+        defaults.set(true, forKey: "permissions.accessibilityRequested")
         system.requestAccessibility()
-        refresh()
-        if !accessibility { openPane("Privacy_Accessibility") }
     }
     func requestInputMonitoring() {
+        guard !system.inputMonitoringGranted() else { return }
+        if inputMonitoringRequested { openPane("Privacy_ListenEvent"); return }
+        inputMonitoringRequested = true
+        defaults.set(true, forKey: "permissions.inputMonitoringRequested")
         system.requestInputMonitoring()
-        refresh()
-        if !inputMonitoring { openPane("Privacy_ListenEvent") }
     }
     func openPane(_ anchor: String) {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)") {
