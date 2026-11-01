@@ -29,7 +29,7 @@ struct PermissionsView: View {
             if permissions.finishingSetup {
                 Text("Finishing setup — restarting Utter…").accessibilityAddTraits(.updatesFrequently)
             }
-            if !permissions.inputMonitoring || permissions.needsRelaunch {
+            if !permissions.inputMonitoring {
                 HStack {
                     Text("Quit and reopen Utter").foregroundStyle(.orange)
                     Button("Quit and reopen Utter", action: relaunch)

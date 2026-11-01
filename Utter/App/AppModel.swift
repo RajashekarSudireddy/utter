@@ -3,6 +3,20 @@ import Observation
 import os
 import SwiftUI
 
+struct RelaunchGate {
+    enum Decision { case relaunchNow, deferUntilSafe, manualOnly }
+    let pipelineIdle: Bool
+    let downloading: Bool
+    let setupStep: OnboardingState.Step?
+    let hasUnsavedInput: Bool
+
+    var decision: Decision {
+        guard setupStep == .permissions, !hasUnsavedInput else { return .manualOnly }
+        guard pipelineIdle, !downloading else { return .deferUntilSafe }
+        return .relaunchNow
+    }
+}
+
 @MainActor @Observable final class AppModel {
     let settings = AppSettings()
     let onboarding: OnboardingState
@@ -74,9 +88,11 @@ import SwiftUI
         recorder.onLevel = { [weak self] in self?.overlay.model.level = $0 }
         permissions.canAutoRelaunch = { [weak self] in
             guard let self else { return false }
-            return Self.canAutoRelaunch(windowOpen: self.setupPresenter.isOpen, showingSetup: self.showingSetup,
-                                        setupStep: self.onboarding.step, section: self.section,
-                                        pipelineState: self.pipeline.state, downloading: self.speechAssets.downloading)
+            guard self.setupPresenter.isOpen else { return false }
+            // Automatic recovery is limited to the permissions step, which has no editable input.
+            return RelaunchGate(pipelineIdle: self.pipeline.state == .idle, downloading: self.speechAssets.downloading,
+                                setupStep: self.showingSetup ? self.onboarding.step : nil,
+                                hasUnsavedInput: false).decision == .relaunchNow
         }
         permissions.onAutoRelaunch = { [weak self] in
             guard let self else { return }
@@ -99,15 +115,6 @@ import SwiftUI
             }
             return hotkey.start()
         }
-    }
-    static func canAutoRelaunch(windowOpen: Bool, showingSetup: Bool, setupStep: OnboardingState.Step,
-                                section: MainSection, pipelineState: DictationPipeline.State, downloading: Bool) -> Bool {
-        guard windowOpen, !downloading else { return false }
-        switch pipelineState {
-        case .idle, .error: break
-        case .recording, .transcribing, .cleaning, .inserting: return false
-        }
-        return showingSetup ? setupStep == .permissions : section == .home
     }
     func start() {
         do { try personalData.prune() } catch { personalData.errorMessage = error.localizedDescription }

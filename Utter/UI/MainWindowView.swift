@@ -62,6 +62,18 @@ struct MainWindowView: View {
                 }
             }
         }
+        .safeAreaInset(edge: .bottom) {
+            if model.permissions.needsRelaunch && !model.permissions.finishingSetup {
+                HStack {
+                    Spacer()
+                    Button("Restart Utter to finish enabling the hotkey") {
+                        if model.showingSetup { model.permissions.relaunch(setupStep: model.onboarding.step) }
+                        else { model.permissions.relaunchHome() }
+                    }
+                    Spacer()
+                }.padding(8).background(.bar)
+            }
+        }
     }
 }
 

@@ -52,8 +52,8 @@ import Testing
         let permissions = PermissionManager(system: system, defaults: defaults, now: { time })
         permissions.onRefresh = { false }
         permissions.canAutoRelaunch = {
-            AppModel.canAutoRelaunch(windowOpen: true, showingSetup: showingSetup, setupStep: step,
-                                     section: .home, pipelineState: state, downloading: downloading)
+            RelaunchGate(pipelineIdle: state == .idle, downloading: downloading,
+                         setupStep: showingSetup ? step : nil, hasUnsavedInput: false).decision == .relaunchNow
         }
         permissions.onAutoRelaunch = { relaunches += 1 }
         func tick() { permissions.refresh(); time += 1 }
@@ -78,23 +78,24 @@ import Testing
         for _ in 0..<6 { tick() }
         #expect(relaunches == 0 && !permissions.finishingSetup)
         downloading = false
+        for _ in 0..<6 { tick() }
+        #expect(relaunches == 0)
+        showingSetup = true
         for _ in 0..<5 { tick() }
         #expect(relaunches == 1)
     }
 
-    @Test func recoveryRequiresOpenHomeOrPermissionStepAndFinishedWork() {
-        func allowed(window: Bool = true, setup: Bool = false, step: OnboardingState.Step = .permissions,
-                     section: MainSection = .home, state: DictationPipeline.State = .idle, downloading: Bool = false) -> Bool {
-            AppModel.canAutoRelaunch(windowOpen: window, showingSetup: setup, setupStep: step,
-                                     section: section, pipelineState: state, downloading: downloading)
+    @Test func relaunchGateDistinguishesDeferredAndManualRecovery() {
+        func decision(idle: Bool = true, downloading: Bool = false, step: OnboardingState.Step? = .permissions,
+                      unsaved: Bool = false) -> RelaunchGate.Decision {
+            RelaunchGate(pipelineIdle: idle, downloading: downloading, setupStep: step, hasUnsavedInput: unsaved).decision
         }
-        #expect(allowed())
-        #expect(allowed(setup: true))
-        #expect(allowed(state: .error("failed")))
-        #expect(!allowed(window: false))
-        #expect(!allowed(section: .settings))
-        #expect(!allowed(setup: true, step: .key))
-        #expect(!allowed(downloading: true))
+        #expect(decision() == .relaunchNow)
+        #expect(decision(idle: false) == .deferUntilSafe)
+        #expect(decision(downloading: true) == .deferUntilSafe)
+        #expect(decision(step: .key, unsaved: true) == .manualOnly)
+        #expect(decision(step: nil) == .manualOnly)
+        #expect(decision(unsaved: true) == .manualOnly)
     }
 
     @Test func tapRecoveryWithinRetryWindowAvoidsRestart() throws {
