@@ -236,7 +236,14 @@ struct HomeView: View {
                             stat("\(Int(stats.timeSaved / 60))", "Time saved (min)")
                         }
                         Text("Average latency: \(stats.averageLatency.map { String(format: "%.1f s", $0) } ?? "—")")
-                        Text("Estimate assumes 40 wpm typing.")
+                        Text("Estimate assumes 40 wpm typing. Totals come from saved history and decrease when history is pruned or turned off.")
+                        if model.personalData.settings.retention == .off {
+                            HStack {
+                                Text("History is off, so usage isn't tracked.")
+                                Button("Open General Settings") { model.show(.settings, settings: .general) }
+                                    .buttonStyle(.link)
+                            }
+                        }
                     }.font(.caption).foregroundStyle(.secondary).padding(8).frame(maxWidth: .infinity, alignment: .leading)
                 } label: { sectionHeader("Usage") }
             }
