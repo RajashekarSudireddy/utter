@@ -1,4 +1,5 @@
 import SwiftUI
+import AVFoundation
 
 enum MainSection: String, CaseIterable, Identifiable {
     case home = "Home", history = "History", dictionary = "Dictionary", settings = "Settings", about = "About"
@@ -64,19 +65,39 @@ struct MainWindowView: View {
     }
 }
 
-struct TranscriptionReadiness: Equatable {
-    let title: String
-    let ready: Bool
-    let settings: SettingsSection
+struct Readiness {
+    enum Item: String, Identifiable {
+        case microphone, accessibility, inputMonitoring, hotkey, speechAssets, key
+        var id: Self { self }
+    }
+    enum Severity { case blocker, warning, optional }
+    struct Row: Identifiable {
+        let id: Item
+        let title: String
+        let ready: Bool
+        let severity: Severity
+    }
+    let rows: [Row]
+    var ready: Bool { rows.allSatisfy { $0.severity != .blocker || $0.ready } }
 
-    static func rows(engine: TranscriptionSelection, speechReady: Bool, keyReady: Bool) -> [Self] {
-        switch engine {
-        case .onDevice:
-            return [Self(title: "Speech assets", ready: speechReady, settings: .transcription),
-                    Self(title: "OpenRouter key (optional)", ready: keyReady, settings: .key)]
-        case .openRouter:
-            return [Self(title: "OpenRouter key (required)", ready: keyReady, settings: .key)]
+    init(engine: TranscriptionSelection, cleanup: CleanupSelection, microphone: Bool,
+         accessibility: Bool, inputMonitoring: Bool, tapAvailable: Bool, speechReady: Bool, hasKey: Bool) {
+        var result = [
+            Row(id: .microphone, title: "Microphone", ready: microphone, severity: .blocker),
+            Row(id: .accessibility, title: "Accessibility", ready: accessibility, severity: .blocker),
+            Row(id: .inputMonitoring, title: "Input Monitoring", ready: inputMonitoring, severity: .blocker)
+        ]
+        if inputMonitoring && !tapAvailable {
+            result.append(Row(id: .hotkey, title: "Hotkey needs Utter to reopen", ready: false, severity: .blocker))
         }
+        if engine == .onDevice {
+            result.append(Row(id: .speechAssets, title: "Speech assets", ready: speechReady, severity: .blocker))
+        }
+        let severity: Severity = engine == .openRouter ? .blocker : (cleanup == .openRouter ? .warning : .optional)
+        let title = severity == .blocker ? "OpenRouter key (required for transcription)" :
+            (severity == .warning ? "OpenRouter key (required for AI cleanup; dictation pastes raw)" : "OpenRouter key (optional)")
+        result.append(Row(id: .key, title: title, ready: hasKey, severity: severity))
+        rows = result
     }
 }
 
@@ -86,6 +107,12 @@ struct HomeView: View {
     private var stats: UsageStats { UsageStats(records: model.personalData.records) }
     private var speechReady: Bool { if case .ready = model.speechAssets.availability { true } else { false } }
     private var keyReady: Bool { (try? model.apiKeyStore.read().isEmpty) == false }
+    private var readinessState: Readiness {
+        Readiness(engine: model.settings.sttEngine, cleanup: model.settings.cleanup.engine,
+                  microphone: model.permissions.microphone, accessibility: model.permissions.accessibility,
+                  inputMonitoring: model.permissions.inputMonitoring, tapAvailable: model.permissions.tapAvailable,
+                  speechReady: speechReady, hasKey: keyReady)
+    }
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
@@ -93,13 +120,17 @@ struct HomeView: View {
                     Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 48, height: 48)
                     VStack(alignment: .leading) { Text("Utter").font(.largeTitle.bold()); Text("Your voice, wherever you type.").foregroundStyle(.secondary) }
                 }
-                GroupBox("Readiness") {
+                GroupBox(readinessState.ready ? "Ready to dictate" : "Action needed to dictate") {
                     VStack(spacing: 10) {
-                        readiness("Microphone", ready: model.permissions.microphone) { model.showSetup(at: .permissions) }
-                        readiness("Accessibility", ready: model.permissions.accessibility) { model.showSetup(at: .permissions) }
-                        readiness("Input Monitoring", ready: model.permissions.inputMonitoring) { model.showSetup(at: .permissions) }
-                        ForEach(TranscriptionReadiness.rows(engine: model.settings.sttEngine, speechReady: speechReady, keyReady: keyReady), id: \.title) { row in
-                            readiness(row.title, ready: row.ready) { model.show(.settings, settings: row.settings) }
+                        ForEach(readinessState.rows) { row in
+                            readiness(row)
+                        }
+                        if model.settings.sttEngine == .onDevice && model.speechAssets.downloading {
+                            if let progress = model.speechAssets.progress { ProgressView(progress).accessibilityLabel("Speech asset download") }
+                            else { ProgressView("Preparing speech download…") }
+                        }
+                        if model.settings.sttEngine == .onDevice, let error = model.speechAssets.errorMessage {
+                            Text("Speech download failed: \(error)").foregroundStyle(.red).textSelection(.enabled)
                         }
                     }.padding(8)
                 }
@@ -127,12 +158,42 @@ struct HomeView: View {
         }
         .task(id: model.settings.sttLanguage) { await model.speechAssets.refresh(language: model.settings.sttLanguage) }
     }
-    private func readiness(_ title: String, ready: Bool, fix: @escaping () -> Void) -> some View {
+    private func readiness(_ row: Readiness.Row) -> some View {
         HStack {
-            Label(title, systemImage: ready ? "checkmark.circle.fill" : "circle")
-                .foregroundStyle(ready ? Color.green : Color.primary)
+            Label(row.title, systemImage: row.ready ? "checkmark.circle.fill" : (row.severity == .warning ? "exclamationmark.triangle.fill" : "circle"))
+                .foregroundStyle(row.ready ? Color.green : (row.severity == .warning ? Color.orange : Color.primary))
             Spacer()
-            if !ready { Button("Fix", action: fix).accessibilityLabel("Fix \(title)") }
+            if !row.ready {
+                Button(fixLabel(row.id)) { fix(row.id) }
+                    .disabled(row.id == .speechAssets && model.speechAssets.downloading)
+                    .accessibilityLabel("\(fixLabel(row.id)): \(row.title)")
+            }
+        }
+    }
+    private func fixLabel(_ item: Readiness.Item) -> String {
+        switch item {
+        case .microphone: AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined ? "Request Access" : "Open System Settings"
+        case .accessibility: model.permissions.accessibilityRequested ? "Open System Settings" : "Request Access"
+        case .inputMonitoring: model.permissions.inputMonitoringRequested ? "Open System Settings" : "Request Access"
+        case .hotkey: "Quit and reopen Utter"
+        case .speechAssets:
+            if case .needsDownload = model.speechAssets.availability { "Download assets" } else { "Open Transcription Settings" }
+        case .key: "Open Key Settings"
+        }
+    }
+    private func fix(_ item: Readiness.Item) {
+        switch item {
+        case .microphone:
+            if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined { model.permissions.requestMicrophone() }
+            else { model.permissions.openPane("Privacy_Microphone") }
+        case .accessibility: model.permissions.requestAccessibility()
+        case .inputMonitoring: model.permissions.requestInputMonitoring()
+        case .hotkey: model.permissions.relaunch(setupStep: .permissions)
+        case .speechAssets:
+            if case .needsDownload = model.speechAssets.availability {
+                Task { await model.speechAssets.download(language: model.settings.sttLanguage) }
+            } else { model.show(.settings, settings: .transcription) }
+        case .key: model.show(.settings, settings: .key)
         }
     }
 }
