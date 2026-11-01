@@ -35,13 +35,16 @@ import Testing
         let name = "utter-defaults-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
-        let settings = AppSettings(defaults: defaults, onDeviceCleanupAvailable: appleIntelligenceAvailable)
+        let support = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        let settings = AppSettings(defaults: defaults, onDeviceCleanupAvailable: appleIntelligenceAvailable,
+                                   applicationSupportDirectory: support)
         #expect(settings.sttEngine == .onDevice)
         #expect(settings.hotkey == .rightOption)
         #expect(settings.cleanup.engine == (appleIntelligenceAvailable ? .onDevice : .off))
         settings.sttEngine = .openRouter
         settings.cleanup.engine = .openRouter
-        let restored = AppSettings(defaults: defaults, onDeviceCleanupAvailable: appleIntelligenceAvailable)
+        let restored = AppSettings(defaults: defaults, onDeviceCleanupAvailable: appleIntelligenceAvailable,
+                                   applicationSupportDirectory: support)
         #expect(restored.sttEngine == .openRouter)
         #expect(restored.cleanup.engine == .openRouter)
     }

@@ -28,12 +28,24 @@ enum CleanupSelection: String, CaseIterable, Identifiable {
         return "Add an OpenRouter key in Settings for AI cleanup"
     }
 
-    init(defaults: UserDefaults = .standard, onDeviceAvailable: Bool? = nil) {
+    init(defaults: UserDefaults = .standard, onDeviceAvailable: Bool? = nil,
+         applicationSupportDirectory: URL = .applicationSupportDirectory) {
         self.defaults = defaults
         let available = onDeviceAvailable ?? (AppleFoundationModelsCleanupEngine.unavailableReason() == nil)
-        engine = CleanupSelection(rawValue: defaults.string(forKey: "cleanup.engine") ?? "") ?? (available ? .onDevice : .off)
+        let savedEngine = CleanupSelection(rawValue: defaults.string(forKey: "cleanup.engine") ?? "")
+        // Older versions left the Off default unsaved, but created app-support data at launch.
+        let hasExistingData = FileManager.default.fileExists(atPath: applicationSupportDirectory
+            .appendingPathComponent("com.rajashekar.utter", isDirectory: true).path)
+        let hasExistingPreferences = [
+            "sttModel", "sttEngine", "cloudLiveTranscription", "sttLanguage", "hotkey",
+            "cleanup.engine", "cleanup.model", "cleanup.toneOverrides", "historyRetention",
+            "hasCompletedOnboarding", "hasShownMissingCleanupKeyNotice"
+        ].contains { defaults.object(forKey: $0) != nil }
+        engine = savedEngine ?? (!hasExistingData && !hasExistingPreferences && available ? .onDevice : .off)
         model = defaults.string(forKey: "cleanup.model") ?? Self.defaultModel
         toneOverrides = (defaults.dictionary(forKey: "cleanup.toneOverrides") as? [String: String] ?? [:])
             .compactMapValues(TonePreset.init(rawValue:))
+        // Freeze the initial choice before this launch creates app data or saves other settings.
+        if savedEngine == nil { defaults.set(engine.rawValue, forKey: "cleanup.engine") }
     }
 }
