@@ -21,6 +21,7 @@ enum AppleSpeechAvailability: Equatable {
 
 /// SpeechAnalyzer transcribers require microphone access, not SFSpeechRecognizer authorization.
 @MainActor final class AppleSpeechTranscriptionEngine: AppleSpeechProviding {
+    private let reservations = SpeechLocaleReservations(inventory: SystemSpeechAssetInventory())
     func availability(language: String) async -> AppleSpeechAvailability {
         guard SpeechTranscriber.isAvailable else { return .unavailable("Apple live speech is unavailable on this Mac.") }
         let requested = language.isEmpty ? Locale.current : Locale(identifier: language)
@@ -39,13 +40,12 @@ enum AppleSpeechAvailability: Equatable {
         case .needsDownload(let supported): locale = supported
         case .unavailable(let reason): throw UtterError.message(reason)
         }
-        if let request = try await AssetInventory.assetInstallationRequest(supporting: [makeTranscriber(locale)]) {
-            onProgress(request.progress)
-            try await request.downloadAndInstall()
-        }
+        try await reservations.install(locale, onProgress: onProgress)
     }
 
     func transcribe(buffers: AsyncThrowingStream<AVAudioPCMBuffer, Error>, locale: Locale, hints: [String]) async throws -> String {
+        try reservations.beginUsing(locale)
+        defer { reservations.endUsing(locale) }
         let transcriber = makeTranscriber(locale)
         let analyzer = SpeechAnalyzer(modules: [transcriber], options: .init(priority: .high, modelRetention: .processLifetime))
         // Apple documents contextualStrings for DictationTranscriber only; use cleanup/replacements for hints.
@@ -96,9 +96,21 @@ enum AppleSpeechAvailability: Equatable {
             Task { await analyzer.cancelAndFinishNow() }
         }
     }
+}
 
-    private func makeTranscriber(_ locale: Locale) -> SpeechTranscriber {
-        SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [.volatileResults], attributeOptions: [])
+private func makeTranscriber(_ locale: Locale) -> SpeechTranscriber {
+    SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [.volatileResults], attributeOptions: [])
+}
+
+@MainActor private struct SystemSpeechAssetInventory: SpeechAssetInventory {
+    var maximumReservedLocales: Int { AssetInventory.maximumReservedLocales }
+    func reservedLocales() async -> [Locale] { await AssetInventory.reservedLocales }
+    func release(_ locale: Locale) async -> Bool { await AssetInventory.release(reservedLocale: locale) }
+    func install(_ locale: Locale, onProgress: (Progress) -> Void) async throws {
+        if let request = try await AssetInventory.assetInstallationRequest(supporting: [makeTranscriber(locale)]) {
+            onProgress(request.progress)
+            try await request.downloadAndInstall()
+        }
     }
 }
 
