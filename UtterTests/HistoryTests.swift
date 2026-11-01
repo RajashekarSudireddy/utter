@@ -59,6 +59,42 @@ import Testing
         #expect(record.bundleID == "test.app")
         #expect(record.durationSeconds == nil)
     }
+    @Test(arguments: [CleanupStatus.ok, .timedOut, .failed, .shortTranscript, .disabled])
+    func persistsStatusAndTimingForHistoryDetail(status: CleanupStatus) throws {
+        let container = try container(), settings = settings()
+        let store = PersonalDataStore(container: container, settings: settings)
+        var completed = completion(at: Date())
+        completed.cleanupStatus = status
+        completed.latency = .init(stt: 1, cleanup: 0.9, total: 2.1)
+        try store.record(completed)
+        let reloaded = PersonalDataStore(container: container, settings: settings)
+        let record = try #require(reloaded.records.first)
+        #expect(record.cleanupStatus == status.rawValue)
+        #expect(record.cleanupLabel == status.label)
+        #expect(record.latencyLabel == "STT 1.0 s · Cleanup 0.9 s · Total 2.1 s")
+        #expect(RecordingOverlay.noticeDuration == .seconds(2))
+    }
+
+    @Test func fallbackNoticeIsVisibleAndExpires() async throws {
+        let overlay = RecordingOverlay()
+        let notice = try #require(CleanupStatus.timedOut.fallbackNotice)
+        overlay.showNotice(notice)
+        #expect(overlay.model.notice == "Cleanup skipped (timed out). Pasted raw text.")
+        try await Task.sleep(for: .milliseconds(2100))
+        #expect(overlay.model.notice == nil)
+        overlay.showNotice(notice)
+        overlay.show(.recording)
+        #expect(overlay.model.notice == nil)
+        #expect(overlay.model.state == .recording)
+        overlay.show(.idle)
+    }
+
+    @Test func olderRecordsHaveNoInventedStatusOrTiming() {
+        let record = DictationRecord(timestamp: Date(), rawText: "raw", cleanedText: "clean", appName: "Test")
+        #expect(record.cleanupLabel == nil)
+        #expect(record.latencyLabel == nil)
+    }
+
     @Test func searchMatchesRawOrCleanedCaseInsensitively() throws {
         let store = PersonalDataStore(container: try container(), settings: settings())
         try store.record(completion(at: Date(), raw: "heard rajshekar", cleaned: "Hello Rajashekar"))

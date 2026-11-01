@@ -15,13 +15,16 @@ import SwiftData
 @MainActor private final class MockTranscription: TranscriptionEngine {
     var error: Error?
     var hints: [String]?
+    var output = "raw transcript with fillers"
+    var prewarms = 0
+    func prewarm() { prewarms += 1 }
     var suspended = false
     var continuation: CheckedContinuation<String, any Error>?
     func transcribe(audioURL: URL, hints: [String]?) async throws -> String {
         self.hints = hints
         if let error { throw error }
         if suspended { return try await withCheckedThrowingContinuation { continuation = $0 } }
-        return "raw transcript"
+        return output
     }
 }
 @MainActor private final class MockCleanup: CleanupEngine {
@@ -42,10 +45,13 @@ import SwiftData
     var app: DictationContext?
     var error: Error?
     var operation: ((String) async throws -> Void)?
-    func insert(_ text: String, into app: DictationContext) async throws {
+    var afterPaste: (() -> Void)?
+    func insert(_ text: String, into app: DictationContext, onPaste: () -> Void) async throws {
         if let error { throw error }
         try await operation?(text)
         texts.append(text); self.app = app
+        onPaste()
+        afterPaste?()
     }
 }
 
@@ -72,6 +78,7 @@ import SwiftData
         pipeline.start(hints: ["Utter"])
         pipeline.start()
         #expect(recorder.starts == 1)
+        #expect(stt.prewarms == 1)
         currentApp = .init(bundleID: "other.app", appName: "Other", processID: 99)
         pipeline.stop()
         pipeline.stop()
@@ -82,7 +89,7 @@ import SwiftData
         #expect(inserter.app?.processID == 42)
         #expect(inserter.texts == ["cleaned transcript"])
         #expect(removed == [recorder.url])
-        #expect(completion?.raw == "raw transcript")
+        #expect(completion?.raw == "raw transcript with fillers")
         #expect(completion?.cleaned == "cleaned transcript")
         #expect(completion?.app.processID == 42)
         #expect(pipeline.lastTranscript == "cleaned transcript")
@@ -112,7 +119,7 @@ import SwiftData
         #expect(pipeline.lastTranscript == "Final transcript")
         let reloaded = PersonalDataStore(container: container, settings: settings)
         #expect(reloaded.records.first?.cleanedText == "Final transcript")
-        #expect(reloaded.records.first?.rawText == "raw transcript")
+        #expect(reloaded.records.first?.rawText == "raw transcript with fillers")
     }
 
     @Test(arguments: ["failure", "timeout", "empty"]) func cleanupFailurePastesRawAndNotifies(kind: String) async {
@@ -130,13 +137,66 @@ import SwiftData
         pipeline.onCompleted = { completion = $0 }
         pipeline.start(); pipeline.stop()
         await settle { completion != nil }
-        #expect(inserter.texts == ["raw transcript"])
-        #expect(pipeline.lastTranscript == "raw transcript")
-        #expect(completion?.raw == "raw transcript")
-        #expect(completion?.cleaned == "raw transcript")
+        #expect(inserter.texts == ["raw transcript with fillers"])
+        #expect(pipeline.lastTranscript == "raw transcript with fillers")
+        #expect(completion?.raw == "raw transcript with fillers")
+        #expect(completion?.cleaned == "raw transcript with fillers")
         #expect(!postprocessed)
-        #expect(notice?.contains("Original transcript pasted") == true)
+        #expect(completion?.cleanupStatus == (kind == "timeout" ? .timedOut : .failed))
+        #expect(notice == completion?.cleanupStatus.fallbackNotice)
+        #expect(notice?.contains("Pasted raw text.") == true)
         #expect(pipeline.state == .idle)
+    }
+
+    @Test(arguments: ["hello", "hello world", "  hello\nworld again  ", "four words need cleanup"])
+    func shortTranscriptsSkipCleanup(text: String) async {
+        let stt = MockTranscription(), cleanup = MockCleanup(), inserter = MockInserter()
+        stt.output = text
+        var completion: DictationCompleted?
+        let pipeline = DictationPipeline(recorder: MockRecorder(), transcription: stt, cleanup: cleanup,
+                                         inserter: inserter, removeFile: { _ in },
+                                         postprocess: { $0.replacingOccurrences(of: "hello", with: "Hello") }, frontmostApp: { app })
+        pipeline.onCompleted = { completion = $0 }
+        pipeline.start(); pipeline.stop()
+        await settle { completion != nil }
+        let short = text.split(whereSeparator: { $0.isWhitespace }).count <= 3
+        #expect((cleanup.context == nil) == short)
+        #expect(completion?.cleanupStatus == (short ? .shortTranscript : .ok))
+        #expect(inserter.texts == [short ? text.replacingOccurrences(of: "hello", with: "Hello") : "cleaned transcript"])
+        if short { #expect(completion?.latency?.cleanup == 0) }
+    }
+
+    @Test(arguments: [false, true]) func timingUsesInjectedMonotonicClock(timeout: Bool) async {
+        var ticks: [TimeInterval] = [10, 11, 11.1, 12, 12.2]
+        let cleanup = MockCleanup(), inserter = MockInserter()
+        if timeout { cleanup.error = CleanupTimeoutError() }
+        // The inserter is still busy restoring the clipboard after the paste callback.
+        inserter.afterPaste = { ticks.append(99) }
+        var completion: DictationCompleted?
+        let pipeline = DictationPipeline(recorder: MockRecorder(), transcription: MockTranscription(), cleanup: cleanup,
+                                         inserter: inserter, removeFile: { _ in },
+                                         now: { ticks.removeFirst() }, frontmostApp: { app })
+        pipeline.onCompleted = { completion = $0 }
+        pipeline.start(); pipeline.stop()
+        await settle { completion != nil }
+        #expect(ticks == [99])
+        #expect(completion?.cleanupStatus == (timeout ? .timedOut : .ok))
+        #expect(completion?.latency?.stt == 1)
+        #expect(abs((completion?.latency?.cleanup ?? 0) - 0.9) < 0.001)
+        #expect(abs((completion?.latency?.total ?? 0) - 2.2) < 0.001)
+    }
+
+    @Test func disabledCleanupHasSeparateStatus() async {
+        let cleanup = MockCleanup()
+        var completion: DictationCompleted?
+        let pipeline = DictationPipeline(recorder: MockRecorder(), transcription: MockTranscription(), cleanup: cleanup,
+                                         inserter: MockInserter(), removeFile: { _ in }, cleanupEnabled: { false }, frontmostApp: { app })
+        pipeline.onCompleted = { completion = $0 }
+        pipeline.start(); pipeline.stop()
+        await settle { completion != nil }
+        #expect(cleanup.context == nil)
+        #expect(completion?.cleanupStatus == .disabled)
+        #expect(completion?.latency?.cleanup == 0)
     }
 
     @Test func cancellationDuringCleanupNeverPastesRawOrNotifies() async {

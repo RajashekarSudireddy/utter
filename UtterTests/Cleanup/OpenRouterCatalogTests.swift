@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import os
 @testable import Utter
 
 private final class CleanupCatalogProtocol: URLProtocol {
@@ -24,5 +25,63 @@ private final class CleanupCatalogProtocol: URLProtocol {
         defer { session.invalidateAndCancel() }
         let models = try await OpenRouterCleanupEngine.models(session: session)
         #expect(models.map(\.id) == ["a/chat", "z/chat"])
+    }
+}
+
+struct CleanupModelClassificationTests {
+    @Test(arguments: ["openrouter/free", "meta-llama/llama:free", "qwen/qwen3-thinking", "deepseek/deepseek-r1", "openai/o3-mini", "vendor/reasoning-model"])
+    func warnsForSlowModels(id: String) {
+        let model = CleanupChatModel(id: id, name: id, architecture: nil)
+        #expect(model.isSlowForDictation)
+        #expect(model.pickerLabel.contains("slow, not recommended for dictation"))
+    }
+
+    @Test(arguments: CleanupChatModel.recommendedIDs + ["vendor/plain-chat"])
+    func fastModelsHaveNoWarning(id: String) {
+        #expect(!CleanupChatModel(id: id, name: id, architecture: nil).isSlowForDictation)
+    }
+
+    @Test func catalogMetadataDetectsReasoningWithoutNameHint() throws {
+        let model = try JSONDecoder().decode(CleanupChatModel.self, from: Data(#"{"id":"vendor/opaque","name":"Opaque","supported_parameters":["reasoning"],"reasoning":{"mandatory":true}}"#.utf8))
+        #expect(model.isSlowForDictation)
+    }
+}
+
+private final class PrewarmProtocol: URLProtocol {
+    static let requests = OSAllocatedUnfairLock(initialState: [URLRequest]())
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let request = request
+        Self.requests.withLock { $0.append(request) }
+        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+@MainActor struct PrewarmTests {
+    @Test func prewarmUsesInjectedSessionAndSendsNoKeyOrTranscript() async throws {
+        PrewarmProtocol.requests.withLock { $0.removeAll() }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [PrewarmProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let name = "utter-prewarm-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let engine = OpenRouterTranscriptionEngine(settings: AppSettings(defaults: defaults),
+                                                   apiKeyStore: APIKeyStore(storage: FakeAPIKeyStorage()), session: session)
+        engine.prewarm()
+        for _ in 0..<1000 {
+            if PrewarmProtocol.requests.withLock({ !$0.isEmpty }) { break }
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        let request = try #require(PrewarmProtocol.requests.withLock { $0.first })
+        #expect(request.httpMethod == "HEAD")
+        #expect(request.url?.absoluteString == "https://openrouter.ai/api/v1/models")
+        #expect(request.httpBody == nil)
+        #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
     }
 }

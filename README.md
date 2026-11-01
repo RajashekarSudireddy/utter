@@ -67,6 +67,28 @@ A single short tap does nothing. Two short taps within 350 ms lock recording on;
 
 The target app/window should remain open with the desired insertion point. M1 remembers the application process, not a specific document or text selection. Very slow apps may read the clipboard later than the restore delay; if pasting fails, use **Copy: [last transcript]** in the menu. Secure fields and apps that reject synthetic paste may not accept insertion. Error messages stay visible until dismissed or the next recording starts.
 
+## Choosing models
+
+For fast dictation, use `openai/gpt-4o-mini-transcribe` for STT and `google/gemini-2.5-flash-lite` for cleanup (the defaults for new model selections). Existing saved selections are preserved. Enable OpenRouter cleanup in Settings → AI cleanup; the engine is Off until enabled. Both IDs were verified in the [OpenRouter chat catalog](https://openrouter.ai/api/v1/models) and [transcription catalog](https://openrouter.ai/api/v1/models?output_modalities=transcription).
+
+These are measured wall-clock times from real OpenRouter API calls using **8 seconds of audio** and its transcript for cleanup. They are individual observations, not guaranteed latency:
+
+| Stage | Model | Measured time |
+| --- | --- | ---: |
+| STT | `openai/gpt-4o-mini-transcribe` | **1.0 s** |
+| STT | `openai/whisper-large-v3-turbo` | 2.2 s |
+| STT | `microsoft/mai-transcribe-2` | 2.6 s |
+| Cleanup | `google/gemini-2.5-flash-lite` | **1.0 s** |
+| Cleanup | `openai/gpt-4.1-nano` | 1.4 s |
+| Cleanup | `anthropic/claude-haiku-4.5` | 1.7 s |
+| Cleanup | `openrouter/free` | **6.0 s** |
+
+The cleanup picker puts those three fast cleanup choices first. `openrouter/free` routes to varying free models (the measurement routed to Nemotron-3-Ultra 550B); free variants and reasoning/thinking models can be slow and are marked as not recommended for dictation. You can still enter any model ID. Optional reasoning is disabled with OpenRouter's documented [`reasoning.enabled: false`](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens); mandatory reasoning models may ignore or reject this setting. Cleanup requests use temperature 0 and a bounded output budget of roughly twice the input token estimate plus headroom. STT, cleanup, discovery, and the recording-start HEAD pre-warm reuse `URLSession.shared` for connection pooling.
+
+Transcripts of three whitespace-separated words or fewer skip AI cleanup and paste immediately after local dictionary replacements. Longer cleanup has a **4-second deadline**. On error or timeout, Utter pastes the raw transcript unchanged and shows “Cleanup skipped (timed out/error). Pasted raw text.” for two seconds. History marks whether cleanup completed, was disabled, was skipped for a short transcript, timed out, or failed.
+
+History details show **STT**, **Cleanup**, and **Total** timings. STT runs from recording stop through transcription completion; Cleanup measures the cleanup stage including fallback; Total runs from release/automatic stop to dispatching the paste shortcut, excluding clipboard restoration. Timings and cleanup status are also logged with `os.Logger` under subsystem `com.rajashekar.utter`, category `latency`; transcript content is not logged. Older history entries have no status or timings.
+
 ## Audio and privacy
 
 `AVAudioEngine` captures microphone input, converts it to **mono 16 kHz**, and writes **16-bit signed little-endian PCM (LEI16) in a WAV container** in the system temporary directory. On stop, the complete file is sent as base64 JSON to `https://openrouter.ai/api/v1/audio/transcriptions`; no live streaming occurs. The temporary recording is deleted after success, error, or cancellation (a cancelled request deletes it when its asynchronous task unwinds). Force-quitting or a crash can leave `utter-*.wav` files in the system temp directory. Completed dictations persist raw and final text locally in SwiftData, with 30-day retention by default. Settings → Keep history offers Forever, 30 days, 7 days, or Off. Launch, new completions, and retention changes prune expired text. Off clears saved history and stops saving; the last prepared transcript stays in memory for manual copy. History never stores audio.

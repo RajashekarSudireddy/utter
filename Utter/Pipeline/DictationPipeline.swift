@@ -1,11 +1,40 @@
 import Foundation
 import Observation
+import os
+
+enum CleanupStatus: String, Sendable {
+    case ok
+    case timedOut = "skipped (timed out)"
+    case failed = "skipped (error)"
+    case shortTranscript = "skipped (3 words or fewer)"
+    case disabled = "skipped (disabled)"
+
+    var label: String { self == .ok ? "Cleanup completed" : "Cleanup \(rawValue)" }
+    var fallbackNotice: String? {
+        switch self {
+        case .timedOut: "Cleanup skipped (timed out). Pasted raw text."
+        case .failed: "Cleanup skipped (error). Pasted raw text."
+        default: nil
+        }
+    }
+}
+
+struct DictationLatency: Equatable, Sendable {
+    let stt: Double
+    let cleanup: Double
+    let total: Double
+    var label: String {
+        String(format: "STT %.1f s · Cleanup %.1f s · Total %.1f s", stt, cleanup, total)
+    }
+}
 
 struct DictationCompleted: Equatable, Sendable {
     let raw: String
     let cleaned: String
     let app: DictationContext
     let timestamp: Date
+    var cleanupStatus: CleanupStatus = .ok
+    var latency: DictationLatency? = nil
 }
 
 @MainActor @Observable final class DictationPipeline {
@@ -36,6 +65,9 @@ struct DictationCompleted: Equatable, Sendable {
     private let frontmostApp: () -> DictationContext?
     private let removeFile: (URL) -> Void
     private let maxDuration: Duration
+    private let now: () -> TimeInterval
+    private let cleanupEnabled: () -> Bool
+    private static let latencyLogger = Logger(subsystem: "com.rajashekar.utter", category: "latency")
     private var context: DictationContext?
     private var work: [UUID: Task<Void, Never>] = [:]
     private var limit: Task<Void, Never>?
@@ -46,10 +78,13 @@ struct DictationCompleted: Equatable, Sendable {
          inserter: TextInserting, maxDuration: Duration = .seconds(600),
          removeFile: @escaping (URL) -> Void = { try? FileManager.default.removeItem(at: $0) },
          postprocess: @escaping (String) -> String = { $0 },
+         cleanupEnabled: @escaping () -> Bool = { true },
+         now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
          frontmostApp: @escaping () -> DictationContext?) {
         self.recorder = recorder; self.transcription = transcription; self.cleanup = cleanup
         self.inserter = inserter; self.maxDuration = maxDuration
         self.removeFile = removeFile; self.frontmostApp = frontmostApp; self.postprocess = postprocess
+        self.now = now; self.cleanupEnabled = cleanupEnabled
     }
 
     func start(hints: [String] = []) {
@@ -59,6 +94,7 @@ struct DictationCompleted: Equatable, Sendable {
         do {
             try recorder.start()
             generation = UUID(); context = app; state = .recording
+            transcription.prewarm()
             limit = Task { [weak self, maxDuration] in
                 do { try await Task.sleep(for: maxDuration) } catch { return }
                 self?.stop()
@@ -69,6 +105,7 @@ struct DictationCompleted: Equatable, Sendable {
     func stop() {
         guard state == .recording, let context else { return }
         limit?.cancel(); limit = nil
+        let releasedAt = now()
         let url: URL
         do { url = try recorder.stop() } catch { fail(error.localizedDescription); return }
         state = .transcribing
@@ -86,32 +123,48 @@ struct DictationCompleted: Equatable, Sendable {
                 guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                     throw UtterError.message("No speech was detected. Try again.")
                 }
-                state = .cleaning
+                let sttDuration = now() - releasedAt
                 var cleaned = raw
-                var cleanupFailed = false
-                do {
-                    let prepared = try await cleanup.clean(raw, context: context)
-                    guard isCurrent(token) else { return }
-                    guard !prepared.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                        throw UtterError.message("The prepared transcript was empty.")
+                var cleanupStatus: CleanupStatus = .ok
+                var cleanupDuration: TimeInterval = 0
+                let shortTranscript = raw.split(whereSeparator: { $0.isWhitespace }).count <= 3
+                if shortTranscript || !cleanupEnabled() {
+                    cleanupStatus = shortTranscript ? .shortTranscript : .disabled
+                    cleaned = postprocess(raw)
+                    if cleaned.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { cleaned = raw }
+                } else {
+                    state = .cleaning
+                    let cleanupStartedAt = now()
+                    do {
+                        let prepared = try await cleanup.clean(raw, context: context)
+                        guard isCurrent(token) else { return }
+                        guard !prepared.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                            throw UtterError.message("The prepared transcript was empty.")
+                        }
+                        let result = postprocess(prepared)
+                        guard !result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                            throw UtterError.message("The prepared transcript was empty.")
+                        }
+                        cleaned = result
+                    } catch {
+                        guard isCurrent(token) else { return }
+                        cleanupStatus = error is CleanupTimeoutError || (error as? URLError)?.code == .timedOut ? .timedOut : .failed
                     }
-                    let result = postprocess(prepared)
-                    guard !result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                        throw UtterError.message("The prepared transcript was empty.")
-                    }
-                    cleaned = result
-                } catch {
-                    guard isCurrent(token) else { return }
-                    cleanupFailed = true
+                    cleanupDuration = now() - cleanupStartedAt
                 }
                 guard isCurrent(token) else { return }
                 lastTranscript = cleaned
                 state = .inserting
-                try await inserter.insert(cleaned, into: context)
+                var pastedAt: TimeInterval?
+                try await inserter.insert(cleaned, into: context, onPaste: { pastedAt = self.now() })
                 guard isCurrent(token) else { return }
                 state = .idle
-                if cleanupFailed { onCleanupFallback?("Cleanup unavailable · Original transcript pasted") }
-                onCompleted?(.init(raw: raw, cleaned: cleaned, app: context, timestamp: Date()))
+                if let notice = cleanupStatus.fallbackNotice { onCleanupFallback?(notice) }
+                let latency = DictationLatency(stt: sttDuration, cleanup: cleanupDuration,
+                                               total: (pastedAt ?? now()) - releasedAt)
+                Self.latencyLogger.info("\(latency.label, privacy: .public) · cleanup \(cleanupStatus.rawValue, privacy: .public)")
+                onCompleted?(.init(raw: raw, cleaned: cleaned, app: context, timestamp: Date(),
+                                   cleanupStatus: cleanupStatus, latency: latency))
             } catch {
                 if isCurrent(token) { fail(error.localizedDescription) }
             }
