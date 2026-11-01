@@ -1,5 +1,6 @@
 import AppKit
 import Observation
+import os
 import SwiftUI
 
 @MainActor @Observable final class AppModel {
@@ -15,10 +16,12 @@ import SwiftUI
     let transcription: SelectedTranscriptionEngine
     let personalData = PersonalDataStore()
     let pipeline: DictationPipeline
-    private var setupWindow: NSWindow?
+    private let setupPresenter: any SetupWindowPresenting
+    private var activeObserver: NSObjectProtocol?
     private var aboutWindow: NSWindow?
 
-    init() {
+    init(setupPresenter: (any SetupWindowPresenting)? = nil) {
+        self.setupPresenter = setupPresenter ?? SetupWindowPresenter()
         let session = URLSession.shared
         speechAssets = SpeechAssetSettings(provider: appleSpeech)
         transcription = SelectedTranscriptionEngine(settings: settings, apple: appleSpeech,
@@ -65,6 +68,13 @@ import SwiftUI
         transcription.onNotice = { [weak self] in self?.overlay.model.transcriptionNotice = $0 }
         overlay.model.dismiss = { [weak self] in self?.pipeline.dismissError() }
         recorder.onLevel = { [weak self] in self?.overlay.model.level = $0 }
+        permissions.onMicrophoneRequestCompleted = { [weak self] in self?.setupPresenter.restore() }
+        activeObserver = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.permissions.refresh()
+                self?.setupPresenter.restore()
+            }
+        }
         permissions.onRefresh = { [weak self] in
             guard let self else { return false }
             guard permissions.inputMonitoring else {
@@ -82,18 +92,9 @@ import SwiftUI
         else if !permissions.ready { showSetup(at: .permissions) }
     }
     func hotkeyChanged() { pipeline.cancel(); hotkey.preset = settings.hotkey }
-    func showSetup(at step: OnboardingState.Step = .welcome) {
-        onboarding.reopen(at: step)
-        if setupWindow == nil {
-            let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 580, height: 640),
-                                  styleMask: [.titled, .closable], backing: .buffered, defer: false)
-            window.title = "Utter Setup"
-            window.isReleasedWhenClosed = false
-            window.contentView = NSHostingView(rootView: SetupView(model: self, close: { [weak window] in window?.close() }))
-            window.center(); setupWindow = window
-        }
-        NSApp.activate()
-        setupWindow?.makeKeyAndOrderFront(nil)
+    func showSetup(at step: OnboardingState.Step? = nil) {
+        onboarding.reopen(at: step, permissionsReady: permissions.ready)
+        setupPresenter.show(model: self)
     }
     func showAbout() {
         if aboutWindow == nil {
@@ -109,9 +110,60 @@ import SwiftUI
     }
     func quit() { NSApp.terminate(nil) }
     func shutdown() async {
+        if let activeObserver { NotificationCenter.default.removeObserver(activeObserver) }
+        permissions.onMicrophoneRequestCompleted = nil
         permissions.onRefresh = nil
         permissions.stop()
         hotkey.stop()
         await pipeline.shutdown()
+    }
+}
+
+@MainActor protocol SetupWindowPresenting: AnyObject {
+    func show(model: AppModel)
+    func restore()
+}
+
+@MainActor final class SetupWindowPresenter: NSObject, SetupWindowPresenting, NSWindowDelegate {
+    private let logger = Logger(subsystem: "com.rajashekar.utter", category: "setup")
+    private var window: NSWindow?
+    private var isOpen = false
+    private var deactivateObserver: NSObjectProtocol?
+
+    override init() {
+        super.init()
+        deactivateObserver = NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.logger.info("Application deactivated while Setup is open: \(self?.isOpen ?? false)") }
+        }
+    }
+    func show(model: AppModel) {
+        if window == nil {
+            let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 580, height: 640),
+                                  styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            window.title = "Utter Setup"
+            window.isReleasedWhenClosed = false
+            window.hidesOnDeactivate = false
+            window.delegate = self
+            window.contentView = NSHostingView(rootView: SetupView(model: model, close: { [weak window] in window?.close() }))
+            window.center()
+            self.window = window
+        }
+        isOpen = true
+        logger.info("Showing Setup")
+        NSApp.activate()
+        window?.makeKeyAndOrderFront(nil)
+    }
+    func restore() {
+        guard isOpen else { return }
+        logger.info("Restoring Setup")
+        NSApp.activate()
+        window?.makeKeyAndOrderFront(nil)
+    }
+    func windowWillClose(_ notification: Notification) {
+        isOpen = false
+        logger.info("Setup closed")
+    }
+    deinit {
+        if let deactivateObserver { NotificationCenter.default.removeObserver(deactivateObserver) }
     }
 }

@@ -15,19 +15,29 @@ import Observation
         }
     }
     private let defaults: UserDefaults
-    var step: Step = .welcome
+    var step: Step = .welcome {
+        didSet { defaults.set(step.rawValue, forKey: "onboardingStep") }
+    }
     var didDictate = false
     private(set) var hasCompletedOnboarding: Bool
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         hasCompletedOnboarding = defaults.bool(forKey: "hasCompletedOnboarding")
+        if !hasCompletedOnboarding, let value = defaults.object(forKey: "onboardingStep") as? Int {
+            step = Step(rawValue: value) ?? .welcome
+        }
     }
     func next() { step = Step(rawValue: step.rawValue + 1) ?? .tryIt }
     func back() { step = Step(rawValue: step.rawValue - 1) ?? .welcome }
-    func reopen(at step: Step = .welcome) { self.step = step; didDictate = false }
+    func reopen(at requestedStep: Step? = nil, permissionsReady: Bool = true) {
+        if let requestedStep { step = requestedStep }
+        else if hasCompletedOnboarding { step = permissionsReady ? .welcome : .permissions }
+        didDictate = false
+    }
     func complete() {
         hasCompletedOnboarding = true
         defaults.set(true, forKey: "hasCompletedOnboarding")
+        defaults.removeObject(forKey: "onboardingStep")
     }
 }

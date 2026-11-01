@@ -31,6 +31,40 @@ import Testing
         #expect(state.step == .welcome)
     }
 
+
+    @Test func progressResumesUntilCompleted() throws {
+        let name = "utter-progress-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let fresh = OnboardingState(defaults: defaults)
+        #expect(fresh.step == .welcome)
+        fresh.next()
+        fresh.next()
+        fresh.reopen()
+        #expect(fresh.step == .transcription)
+        let restored = OnboardingState(defaults: defaults)
+        #expect(restored.step == .transcription)
+        restored.reopen(permissionsReady: false)
+        #expect(restored.step == .transcription)
+        restored.complete()
+        #expect(defaults.object(forKey: "onboardingStep") == nil)
+        let completed = OnboardingState(defaults: defaults)
+        completed.reopen(permissionsReady: true)
+        #expect(completed.step == .welcome)
+        completed.reopen(permissionsReady: false)
+        #expect(completed.step == .permissions)
+    }
+
+    @Test func permissionRefreshDoesNotPresentOrReplaceSetup() {
+        let presenter = TestSetupPresenter()
+        let model = AppModel(setupPresenter: presenter)
+        model.showSetup()
+        #expect(presenter.shows == 1)
+        model.permissions.refresh()
+        #expect(presenter.shows == 1)
+        #expect(presenter.restores == 0)
+    }
+
     @Test(arguments: [false, true]) func freshDefaultsNeedNoKey(appleIntelligenceAvailable: Bool) throws {
         let name = "utter-defaults-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: name))
@@ -70,4 +104,11 @@ import Testing
         #expect(settings.takeMissingKeyNotice(for: .missingKey) == nil)
         #expect(CleanupSettings(defaults: defaults).takeMissingKeyNotice(for: .missingKey) == nil)
     }
+}
+
+@MainActor private final class TestSetupPresenter: SetupWindowPresenting {
+    var shows = 0
+    var restores = 0
+    func show(model: AppModel) { shows += 1 }
+    func restore() { restores += 1 }
 }
