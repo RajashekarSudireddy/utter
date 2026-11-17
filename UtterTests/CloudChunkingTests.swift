@@ -15,15 +15,19 @@ private func cloudBuffer(_ samples: [Float]) throws -> AVAudioPCMBuffer {
 private func frameCount(_ wav: Data) -> Int { (wav.count - 44) / 2 }
 
 struct CloudAudioChunkerTests {
-    @Test func pauseRequires350msAndPreservesAllSamplesAcrossIrregularBuffers() {
+    @Test func pauseRequires350msDropsSilenceTailAndPadsShortSpeechTail() {
         var chunker = CloudAudioChunker()
         #expect(chunker.append([Float](repeating: 0.2, count: 32_000)).isEmpty)
         #expect(chunker.append([Float](repeating: 0, count: 5599)).isEmpty)
         let chunks = chunker.append([0])
         #expect(chunks.map(frameCount) == [37_600])
         #expect(chunker.finish() == nil)
+        // Pure silence tail after chunk boundary must be dropped, never uploaded!
+        #expect(chunker.append([Float](repeating: 0, count: 800)).isEmpty)
+        #expect(chunker.finish() == nil)
+        // Short speech tail (< 0.15s) must be padded to 0.15s (2,400 samples) to avoid HTTP 400 audio_too_short.
         #expect(chunker.append([Float](repeating: 0.2, count: 17)).isEmpty)
-        #expect(chunker.finish().map(frameCount) == 17)
+        #expect(chunker.finish().map(frameCount) == CloudAudioChunker.minimumUploadSamples)
     }
 
     @Test func earlyPauseWaitsForMinimumTwoSecondsAndSpeechResetsQuietWindow() {
@@ -38,12 +42,27 @@ struct CloudAudioChunkerTests {
         #expect(chunker.append([Float](repeating: 0, count: 160)).count == 1)
     }
 
+    @Test func moderateRoomNoiseStillClosesPausesAndDropsTrailingRoomNoise() {
+        var chunker = CloudAudioChunker()
+        // Speech at -15 dBFS followed by 350ms pause in -30.5 dBFS (0.03) moderate room noise.
+        #expect(chunker.append([Float](repeating: 0.18, count: 32_000)).isEmpty)
+        let chunks = chunker.append([Float](repeating: 0.03, count: 5600))
+        #expect(chunks.map(frameCount) == [37_600])
+        // Trailing room noise before hotkey release is dropped instead of uploaded.
+        #expect(chunker.append([Float](repeating: 0.03, count: 4800)).isEmpty)
+        #expect(chunker.finish() == nil)
+    }
+
     @Test(arguments: [Float(0), Float(0.001), Float(0.2)])
-    func continuousAudioSplitsAt15SecondsAndKeepsTail(level: Float) {
+    func continuousAudioSplitsAt15SecondsAndHandlesTailBySpeechPresence(level: Float) {
         var chunker = CloudAudioChunker()
         let chunks = chunker.append([Float](repeating: level, count: 240_000 + 123))
         #expect(chunks.map(frameCount) == [240_000])
-        #expect(chunker.finish().map(frameCount) == 123)
+        if level >= 0.1 {
+            #expect(chunker.finish().map(frameCount) == CloudAudioChunker.minimumUploadSamples)
+        } else {
+            #expect(chunker.finish() == nil)
+        }
     }
 
     @Test func encodedChunksAreReadable16BitMono16kWAV() throws {
@@ -55,44 +74,59 @@ struct CloudAudioChunkerTests {
         defer { try? FileManager.default.removeItem(at: url) }
         try wav.write(to: url)
         let file = try AVAudioFile(forReading: url)
-        #expect(file.length == 1000)
+        #expect(file.length == AVAudioFramePosition(CloudAudioChunker.minimumUploadSamples))
         #expect(file.fileFormat.sampleRate == 16_000)
         #expect(file.fileFormat.channelCount == 1)
         #expect(file.fileFormat.streamDescription.pointee.mBitsPerChannel == 16)
-        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 1000))
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(CloudAudioChunker.minimumUploadSamples)))
         try file.read(into: buffer)
         let value = try #require(buffer.floatChannelData?[0][999])
+        let padded = try #require(buffer.floatChannelData?[0][1000])
         #expect(abs(value - 0.25) < 0.0001)
+        #expect(abs(padded) < 0.0001)
     }
 
-    @Test func orderedJoinDeduplicatesBoundaryWordsIgnoringCaseAndPunctuation() {
+    @Test func orderedJoinDeduplicatesBoundaryWordsAndAvoidsSpacesBetweenCJK() {
         #expect(ChunkTranscriptJoiner.join([" Hello brave world. ", "BRAVE world again\n today", "", "today is good"]) == "Hello brave world. again today is good")
         #expect(ChunkTranscriptJoiner.join(["one two", "three four"]) == "one two three four")
         #expect(ChunkTranscriptJoiner.join(["", " \n"]) == "")
         #expect(ChunkTranscriptJoiner.join(["try try again", "again"]) == "try try again")
+        #expect(ChunkTranscriptJoiner.join(["你好世界", "今天天气很好"]) == "你好世界今天天气很好")
+        #expect(ChunkTranscriptJoiner.join(["今日はいい天気ですね。", "明日も晴れるかな。"]) == "今日はいい天気ですね。明日も晴れるかな。")
+        #expect(ChunkTranscriptJoiner.join(["สวัสดี", "ครับ"]) == "สวัสดีครับ")
+        #expect(ChunkTranscriptJoiner.join(["안녕하세요", "반갑습니다"]) == "안녕하세요 반갑습니다")
     }
 }
 
 @MainActor private final class ControlledCloudTransport: CloudAudioTranscribing {
     var chunks: [Data] = []
     var chunkHints: [[String]?] = []
+    var chunkOptions: [CloudTranscriptionOptions?] = []
     var files: [URL] = []
     var fileHints: [String]?
+    var fileOptions: [CloudTranscriptionOptions?] = []
     var active = 0, maximumActive = 0
     var suspended = false
     var failedChunks: Set<Int> = []
+    var chunkError: (any Error)?
     var fileFails = false
     var replies = ["hello brave world", "world again"]
     var chunkIDs: [Data: Int] = [:]
     var continuations: [Int: CheckedContinuation<String, Error>] = [:]
 
     func transcribe(audio: Data, hints: [String]?) async throws -> String {
+        try await transcribe(audio: audio, hints: hints, options: nil)
+    }
+
+    func transcribe(audio: Data, hints: [String]?, options: CloudTranscriptionOptions?) async throws -> String {
         let index = chunkIDs[audio] ?? chunks.count
-        chunks.append(audio); chunkHints.append(hints)
+        chunks.append(audio); chunkHints.append(hints); chunkOptions.append(options)
         active += 1; maximumActive = max(maximumActive, active)
         defer { active -= 1 }
         try Task.checkCancellation()
-        if failedChunks.contains(index) { throw UtterError.message("Chunk failed") }
+        if failedChunks.contains(index) {
+            throw chunkError ?? UtterError.message("Chunk failed")
+        }
         if !suspended { return replies[index % replies.count] }
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuations[index] = $0 }
@@ -102,7 +136,10 @@ struct CloudAudioChunkerTests {
     }
     func complete(_ index: Int, text: String) { continuations.removeValue(forKey: index)?.resume(returning: text) }
     func transcribe(audioURL: URL, hints: [String]?) async throws -> String {
-        files.append(audioURL); fileHints = hints
+        try await transcribe(audioURL: audioURL, hints: hints, options: nil)
+    }
+    func transcribe(audioURL: URL, hints: [String]?, options: CloudTranscriptionOptions?) async throws -> String {
+        files.append(audioURL); fileHints = hints; fileOptions.append(options)
         if fileFails { throw UtterError.message("Whole recording failed") }
         return "whole recording result"
     }
@@ -242,10 +279,63 @@ struct CloudAudioChunkerTests {
         #expect(transport.files.isEmpty)
     }
 
+    @Test(arguments: [401, 402, 403])
+    func permanentHTTPErrorsDoNotRetryFullWAV(status: Int) async throws {
+        let settings = try settings(), transport = ControlledCloudTransport()
+        transport.failedChunks = [0]
+        do {
+            try OpenRouterRequestBuilder.validate(status, data: Data(#"{"error":{"message":"Forbidden"}}"#.utf8))
+            Issue.record("Expected permanent error")
+        } catch {
+            transport.chunkError = error
+        }
+        let engine = ChunkedCloudTranscriptionEngine(settings: settings, transport: transport)
+        engine.beginRecording(hints: ["Utter"])?(try cloudBuffer(speechAndPause()))
+        await settle { transport.chunks.count == 1 }
+        do {
+            _ = try await engine.transcribe(audioURL: fullFile, hints: ["Utter"])
+            Issue.record("Expected permanent chunk error to surface without full-file retry")
+        } catch {
+            #expect((error as? UtterError)?.isPermanent == true)
+        }
+        #expect(transport.chunks.count == 1)
+        #expect(transport.files.isEmpty)
+    }
+
+    @Test func snapshotsModelAndLanguageAtRecordingStartAcrossChunksAndFallback() async throws {
+        let settings = try settings(), transport = ControlledCloudTransport()
+        settings.sttModel = "openai/gpt-4o-mini-transcribe"
+        settings.sttLanguage = "ja"
+        let engine = ChunkedCloudTranscriptionEngine(settings: settings, transport: transport)
+        let callback = try #require(engine.beginRecording(hints: []))
+        // Mutate live settings mid-recording: active recording must keep snapshotted model & language.
+        settings.sttModel = "deepgram/nova-3"
+        settings.sttLanguage = "fr"
+        callback(try cloudBuffer(speechAndPause()))
+        await settle { transport.chunks.count == 1 }
+        callback(try cloudBuffer([Float](repeating: 0.2, count: 3200)))
+        _ = try await engine.transcribe(audioURL: fullFile, hints: nil)
+        let expected = CloudTranscriptionOptions(model: "openai/gpt-4o-mini-transcribe", language: "ja")
+        #expect(transport.chunkOptions == [expected, expected])
+
+        // Also verify retryable chunk failure uses snapshotted options on full-WAV retry:
+        let retryTransport = ControlledCloudTransport()
+        retryTransport.failedChunks = [0]
+        settings.sttModel = "openai/gpt-4o-mini-transcribe"
+        settings.sttLanguage = "de"
+        let retryEngine = ChunkedCloudTranscriptionEngine(settings: settings, transport: retryTransport)
+        retryEngine.beginRecording(hints: [])?(try cloudBuffer(speechAndPause()))
+        settings.sttModel = "deepgram/nova-3"
+        settings.sttLanguage = "es"
+        await settle { retryTransport.chunks.count == 1 }
+        _ = try await retryEngine.transcribe(audioURL: fullFile, hints: nil)
+        #expect(retryTransport.fileOptions == [CloudTranscriptionOptions(model: "openai/gpt-4o-mini-transcribe", language: "de")])
+    }
+
     @Test(arguments: [false, true])
     func appleSelectionNeverStartsCloudChunksIncludingAppleFallback(ready: Bool) async throws {
         let settings = try settings(), transport = ControlledCloudTransport(), apple = CloudTestApple()
-        settings.sttEngine = .onDevice; apple.ready = ready
+        settings.sttEngine = .onDevice; settings.cloudFallbackEnabled = true; apple.ready = ready
         let cloud = ChunkedCloudTranscriptionEngine(settings: settings, transport: transport)
         let selected = SelectedTranscriptionEngine(settings: settings, apple: apple, cloud: cloud, hasCloudKey: { true })
         selected.beginRecording(hints: [])?(try cloudBuffer(speechAndPause()))

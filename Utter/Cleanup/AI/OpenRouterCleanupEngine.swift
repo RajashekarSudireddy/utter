@@ -1,60 +1,74 @@
 import Foundation
 
-struct CleanupChatModel: Decodable, Identifiable {
+struct CleanupChatModel: Decodable, Identifiable, Sendable {
     let id: String
     let name: String
     let architecture: Architecture?
     var supported_parameters: [String]? = nil
     var reasoning: Reasoning? = nil
-    struct Reasoning: Decodable {
+    struct Reasoning: Decodable, Sendable {
         let mandatory: Bool?
         let default_enabled: Bool?
     }
     static let recommendedIDs = ["google/gemini-2.5-flash-lite", "openai/gpt-4.1-nano", "anthropic/claude-haiku-4.5"]
+    static func isReasoningModelID(_ rawID: String) -> Bool {
+        let id = rawID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if recommendedIDs.contains(id) { return false }
+        let model = id.split(separator: "/").last.map(String.init) ?? id
+        return id.contains("reasoning") || id.contains("thinking")
+            || id.contains("deepseek-r1") || id.contains("qwq")
+            || ["o1", "o3", "o4"].contains(where: { model == $0 || model.hasPrefix($0 + "-") })
+    }
     var isSlowForDictation: Bool {
         let id = id.lowercased()
         if id == "openrouter/free" || id.hasSuffix(":free") { return true }
         // These measured fast choices support disabling optional reasoning in our request.
         if Self.recommendedIDs.contains(id) { return false }
         let label = (id + " " + name).lowercased()
-        let model = id.split(separator: "/").last.map(String.init) ?? id
         return reasoning?.mandatory == true || reasoning?.default_enabled == true
             || supported_parameters?.contains("reasoning") == true
+            || Self.isReasoningModelID(id)
             || label.contains("reasoning") || label.contains("thinking")
-            || label.contains("deepseek-r1") || label.contains("qwq")
-            || ["o1", "o3", "o4"].contains(where: { model == $0 || model.hasPrefix($0 + "-") })
     }
     var pickerLabel: String {
         isSlowForDictation ? "\(name) — slow, not recommended for dictation" : name
     }
-    struct Architecture: Decodable {
+    struct Architecture: Decodable, Sendable {
         let output_modalities: [String]?
     }
 }
 
 struct OpenRouterCleanupRequestBuilder {
     static func request(text: String, prompt: CleanupPromptBuilder, model: String, key: String) throws -> URLRequest {
-        guard !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        let sanitizedKey = key.components(separatedBy: .whitespacesAndNewlines).joined()
+        guard !sanitizedKey.isEmpty else {
             throw UtterError.message("Add your OpenRouter API key in Settings.")
         }
-        guard !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedModel.isEmpty else {
             throw UtterError.message("Choose a cleanup model in Settings.")
         }
         var request = URLRequest(url: try OpenRouterEndpoint.url("https://openrouter.ai/api/v1/chat/completions"))
         request.httpMethod = "POST"
         request.timeoutInterval = TimedCleanupEngine.deadlineSeconds
-        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        request.setValue("Bearer \(sanitizedKey)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let estimatedInputTokens = (text.utf8.count + 2) / 3
-        request.httpBody = try JSONSerialization.data(withJSONObject: [
-            "model": model, "temperature": 0, "stream": false,
-            "reasoning": ["enabled": false],
+        let isReasoning = CleanupChatModel.isReasoningModelID(trimmedModel)
+        // Conservative UTF-8 token estimate; reserve generous headroom so reasoning models do not truncate at finish_reason=length.
+        let maxTokens = min(16_384, estimatedInputTokens * 2 + (isReasoning ? 2_048 : 1_024))
+        var body: [String: Any] = [
+            "model": trimmedModel, "stream": false,
             "provider": ["sort": "latency"],
-            // Conservative UTF-8 token estimate; allow 2× plus headroom for punctuation and tone.
-            "max_tokens": min(16_384, estimatedInputTokens * 2 + 128),
+            "max_tokens": maxTokens,
             "messages": [["role": "system", "content": prompt.systemPrompt],
                          ["role": "user", "content": prompt.userPrompt(for: text)]]
-        ])
+        ]
+        if !isReasoning {
+            body["temperature"] = 0
+            body["reasoning"] = ["enabled": false]
+        }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
         return request
     }
 
@@ -86,9 +100,18 @@ struct OpenRouterCleanupRequestBuilder {
         let response: Response
         do { response = try JSONDecoder().decode(Response.self, from: data) }
         catch { throw UtterError.message("OpenRouter returned an unreadable cleanup response.") }
-        guard response.error == nil, let choice = response.choices?.first,
-              choice.finish_reason == "stop", let text = choice.message.content,
-              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        if let error = response.error {
+            if let message = error.message?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty {
+                throw UtterError.message("OpenRouter cleanup failed: \(message)")
+            }
+            throw UtterError.message("OpenRouter cleanup failed.")
+        }
+        guard let choice = response.choices?.first,
+              choice.finish_reason == "stop", let rawContent = choice.message.content else {
+            throw UtterError.message("OpenRouter did not return a complete cleaned transcript.")
+        }
+        let text = CleanupPromptBuilder.sanitizeOutput(rawContent)
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw UtterError.message("OpenRouter did not return a complete cleaned transcript.")
         }
         return text

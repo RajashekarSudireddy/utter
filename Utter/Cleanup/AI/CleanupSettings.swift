@@ -22,6 +22,15 @@ enum CleanupSelection: String, CaseIterable, Identifiable {
         didSet { defaults.set(toneOverrides.mapValues(\.rawValue), forKey: "cleanup.toneOverrides") }
     }
 
+    var preferredLocale: Locale {
+        Self.preferredLocale(from: defaults)
+    }
+
+    private static func preferredLocale(from defaults: UserDefaults) -> Locale {
+        let code = (defaults.string(forKey: "sttLanguage") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return code.isEmpty ? .current : Locale(identifier: code)
+    }
+
     func takeMissingKeyNotice(for status: CleanupStatus) -> String? {
         guard status == .missingKey, !defaults.bool(forKey: "hasShownMissingCleanupKeyNotice") else { return nil }
         defaults.set(true, forKey: "hasShownMissingCleanupKeyNotice")
@@ -31,13 +40,14 @@ enum CleanupSelection: String, CaseIterable, Identifiable {
     init(defaults: UserDefaults = .standard, onDeviceAvailable: Bool? = nil,
          applicationSupportDirectory: URL = .applicationSupportDirectory) {
         self.defaults = defaults
-        let available = onDeviceAvailable ?? (AppleFoundationModelsCleanupEngine.unavailableReason() == nil)
+        let locale = Self.preferredLocale(from: defaults)
+        let available = onDeviceAvailable ?? (AppleFoundationModelsCleanupEngine.unavailableReason(locale: locale) == nil)
         let savedEngine = CleanupSelection(rawValue: defaults.string(forKey: "cleanup.engine") ?? "")
         // Older versions left the Off default unsaved, but created app-support data at launch.
         let hasExistingData = FileManager.default.fileExists(atPath: applicationSupportDirectory
             .appendingPathComponent("com.rajashekar.utter", isDirectory: true).path)
         let hasExistingPreferences = [
-            "sttModel", "sttEngine", "cloudLiveTranscription", "sttLanguage", "hotkey",
+            "sttModel", "sttEngine", "cloudFallbackEnabled", "cloudLiveTranscription", "sttLanguage", "hotkey",
             "cleanup.engine", "cleanup.model", "cleanup.toneOverrides", "historyRetention",
             "hasCompletedOnboarding", "hasShownMissingCleanupKeyNotice"
         ].contains { defaults.object(forKey: $0) != nil }

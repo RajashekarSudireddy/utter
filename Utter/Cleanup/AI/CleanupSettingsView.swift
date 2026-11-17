@@ -6,7 +6,7 @@ struct CleanupSettingsView: View {
     @State private var models: [CleanupChatModel] = []
     @State private var loading = false
     @State private var message = ""
-    @State private var availability = AppleFoundationModelsCleanupEngine.unavailableReason()
+    @State private var availability: String?
     @State private var runningApps: [NSRunningApplication] = []
     @State private var selectedApp = ""
 
@@ -45,12 +45,13 @@ struct CleanupSettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             if settings.engine == .onDevice {
-                Text(availability ?? "Available · Cleanup runs on this Mac. Choose the transcription engine above.")
+                Text((availability ?? AppleFoundationModelsCleanupEngine.unavailableReason(locale: settings.preferredLocale))
+                     ?? "Available · Cleanup runs on this Mac. Choose the transcription engine above.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Text(settings.engine == .off
-                 ? "Pastes the transcript unchanged. Choose an engine to enable cleanup and app tones."
-                 : "Removes fillers, fixes punctuation, and applies app tone. If cleanup fails, Utter pastes the original transcript.")
+                 ? "Skips AI cleanup; personal dictionary replacements still apply. Choose an engine to enable cleanup and app tones."
+                 : "Removes fillers, fixes punctuation, and applies app tone. Personal dictionary replacements still apply if cleanup is skipped or fails.")
                 .font(.caption).foregroundStyle(.secondary)
             if !message.isEmpty {
                 Text(message).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
@@ -98,20 +99,28 @@ struct CleanupSettingsView: View {
                 Button("Refresh Apps") { refreshApps() }
             }
         }
-        .onAppear { refreshApps() }
+        .onAppear {
+            availability = AppleFoundationModelsCleanupEngine.unavailableReason(locale: settings.preferredLocale)
+            refreshApps()
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            availability = AppleFoundationModelsCleanupEngine.unavailableReason()
+            availability = AppleFoundationModelsCleanupEngine.unavailableReason(locale: settings.preferredLocale)
             refreshApps()
         }
         .task(id: settings.engine) {
-            availability = AppleFoundationModelsCleanupEngine.unavailableReason()
-            if settings.engine == .openRouter && models.isEmpty { await loadModels() }
+            availability = AppleFoundationModelsCleanupEngine.unavailableReason(locale: settings.preferredLocale)
+            if settings.engine != .openRouter {
+                message = ""
+            } else if models.isEmpty {
+                await loadModels()
+            }
         }
     }
 
     private var selectedModel: CleanupChatModel {
-        models.first(where: { $0.id == settings.model })
-            ?? CleanupChatModel(id: settings.model, name: settings.model, architecture: nil)
+        let trimmed = settings.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        return models.first(where: { $0.id == trimmed })
+            ?? CleanupChatModel(id: trimmed, name: trimmed, architecture: nil)
     }
 
     private func refreshApps() {
@@ -122,10 +131,16 @@ struct CleanupSettingsView: View {
         }.sorted { ($0.localizedName ?? "") < ($1.localizedName ?? "") }
         if !runningApps.contains(where: { $0.bundleIdentifier == selectedApp }) { selectedApp = "" }
     }
+    static func isCancellation(_ error: any Error) -> Bool {
+        error is CancellationError || (error as? URLError)?.code == .cancelled
+    }
     private func loadModels() async {
         loading = true
         defer { loading = false }
         do { models = try await OpenRouterCleanupEngine.models(); message = "" }
-        catch { message = "Could not refresh cleanup models. Enter a model ID or try again." }
+        catch {
+            guard !Self.isCancellation(error), !Task.isCancelled else { return }
+            message = "Could not refresh cleanup models. Enter a model ID or try again."
+        }
     }
 }

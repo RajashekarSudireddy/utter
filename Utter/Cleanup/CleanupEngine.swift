@@ -7,8 +7,13 @@ struct DictationContext: Equatable, Sendable {
     var hints: [String] = []
 }
 
-@MainActor protocol CleanupEngine {
+@MainActor protocol CleanupEngine: Sendable {
     func clean(_ rawText: String, context: DictationContext) async throws -> String
+    func prewarm()
+}
+
+extension CleanupEngine {
+    func prewarm() {}
 }
 
 struct PassthroughCleanupEngine: CleanupEngine {

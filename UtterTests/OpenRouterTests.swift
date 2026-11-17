@@ -39,22 +39,57 @@ struct OpenRouterTests {
         #expect(provider["sort"] == nil)
         #expect(body["stream"] == nil)
     }
-    @Test func noKeyHasActionableError() {
-        #expect(throws: (any Error).self) {
-            try OpenRouterRequestBuilder.transcription(audio: Data(), format: "wav", model: "model", key: "  ", hints: nil)
+    @Test func trimsModelAndLanguageAndStripsEmbeddedKeyNewlines() throws {
+        let request = try OpenRouterRequestBuilder.transcription(
+            audio: Data([1, 2]),
+            format: "wav",
+            model: "  openai/gpt-4o-mini-transcribe \n",
+            key: " sk-or-\r\nsecret\nkey ",
+            hints: ["Utter"],
+            language: " en \n"
+        )
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer sk-or-secretkey")
+        let data = try #require(request.httpBody)
+        let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(body["model"] as? String == "openai/gpt-4o-mini-transcribe")
+        #expect(body["language"] as? String == "en")
+        let provider = try #require(body["provider"] as? [String: Any])
+        let options = try #require(provider["options"] as? [String: [String: String]])
+        #expect(options["openai"]?["prompt"] == "Expected vocabulary: Utter")
+    }
+    @Test func noKeyOrModelHasActionablePermanentError() {
+        do {
+            _ = try OpenRouterRequestBuilder.transcription(audio: Data(), format: "wav", model: "model", key: " \r\n ", hints: nil)
+            Issue.record("Expected missing key error")
+        } catch {
+            #expect((error as? UtterError)?.isPermanent == true)
+        }
+        do {
+            _ = try OpenRouterRequestBuilder.transcription(audio: Data(), format: "wav", model: " \n ", key: "key", hints: nil)
+            Issue.record("Expected missing model error")
+        } catch {
+            #expect((error as? UtterError)?.isPermanent == true)
         }
     }
-    @Test func decoderIgnoresOptionalUsage() throws {
+    @Test func decoderIgnoresOptionalUsageAndSurfacesHTTP200ErrorPayload() throws {
         #expect(try OpenRouterRequestBuilder.decode(Data(#"{"text":"Hello","usage":{"seconds":1}}"#.utf8), status: 200) == "Hello")
         #expect(throws: (any Error).self) { try OpenRouterRequestBuilder.decode(Data("{}".utf8), status: 200) }
+        do {
+            _ = try OpenRouterRequestBuilder.decode(Data(#"{"error":{"message":"Audio file is too short","code":"audio_too_short"}}"#.utf8), status: 200)
+            Issue.record("Expected HTTP 200 error payload to throw")
+        } catch {
+            #expect(error.localizedDescription == "OpenRouter request failed: Audio file is too short")
+        }
     }
-    @Test(arguments: [401, 402, 408, 500, 504]) func statusErrorsAreClear(status: Int) {
+    @Test(arguments: [401, 402, 403, 408, 500, 504]) func statusErrorsAreClearAndClassifyPermanentFailures(status: Int) {
         do {
             _ = try OpenRouterRequestBuilder.decode(Data(#"{"error":{"message":"Provider returned 400"}}"#.utf8), status: status)
             Issue.record("Expected HTTP failure")
         } catch {
             let message = error.localizedDescription
             #expect(!message.isEmpty)
+            let isPermanent = (error as? UtterError)?.isPermanent == true
+            #expect(isPermanent == [401, 402, 403].contains(status))
             if status == 401 { #expect(message == "OpenRouter rejected the API key. Update it in Settings.") }
             if status == 402 { #expect(message == "OpenRouter is out of credits. Add credits to your account.") }
             if status == 408 || status == 504 { #expect(message == "Transcription timed out. Try a shorter recording.") }

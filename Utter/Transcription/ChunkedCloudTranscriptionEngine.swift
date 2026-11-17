@@ -1,16 +1,42 @@
 import AVFoundation
+import os
+
+struct CloudTranscriptionOptions: Equatable, Sendable {
+    var model: String
+    var language: String
+}
 
 @MainActor protocol CloudAudioTranscribing: TranscriptionEngine {
     func transcribe(audio: Data, hints: [String]?) async throws -> String
+    func transcribe(audio: Data, hints: [String]?, options: CloudTranscriptionOptions?) async throws -> String
+    func transcribe(audioURL: URL, hints: [String]?, options: CloudTranscriptionOptions?) async throws -> String
+}
+
+extension CloudAudioTranscribing {
+    func transcribe(audio: Data, hints: [String]?, options: CloudTranscriptionOptions?) async throws -> String {
+        try await transcribe(audio: audio, hints: hints)
+    }
+    func transcribe(audioURL: URL, hints: [String]?, options: CloudTranscriptionOptions?) async throws -> String {
+        try await transcribe(audioURL: audioURL, hints: hints)
+    }
+}
+
+private enum CloudAudioFrame: Sendable {
+    case samples([Float])
+    case invalidFormat
 }
 
 @MainActor final class ChunkedCloudTranscriptionEngine: TranscriptionEngine {
-    static let maximumConcurrentUploads = 2
+    nonisolated static let maximumConcurrentUploads = 2
     private let settings: AppSettings
-    private let transport: CloudAudioTranscribing
-    private var recording: (input: AsyncThrowingStream<AVAudioPCMBuffer, Error>.Continuation, task: Task<String, Error>)?
+    private let transport: any CloudAudioTranscribing
+    private var recording: (
+        input: AsyncThrowingStream<CloudAudioFrame, Error>.Continuation,
+        task: Task<String, Error>,
+        options: CloudTranscriptionOptions
+    )?
 
-    init(settings: AppSettings, transport: CloudAudioTranscribing) {
+    init(settings: AppSettings, transport: any CloudAudioTranscribing) {
         self.settings = settings; self.transport = transport
     }
     func prewarm() { transport.prewarm() }
@@ -18,12 +44,24 @@ import AVFoundation
     func beginRecording(hints: [String]) -> AudioBufferHandler? {
         cancelRecording()
         guard settings.cloudLiveTranscription else { return nil }
-        let input = AsyncThrowingStream<AVAudioPCMBuffer, Error>.makeStream(bufferingPolicy: .bufferingOldest(256))
-        let task = Task { [transport] in try await Self.transcribe(input.stream, transport: transport, hints: hints) }
-        recording = (input.continuation, task)
+        let options = CloudTranscriptionOptions(model: settings.sttModel, language: settings.sttLanguage)
+        let (stream, continuation) = AsyncThrowingStream<CloudAudioFrame, Error>.makeStream(bufferingPolicy: .bufferingOldest(1024))
+        let transport = self.transport
+        let task = Task {
+            try await Self.transcribe(stream, transport: transport, hints: hints, options: options)
+        }
+        recording = (continuation, task, options)
         return { buffer in
-            if case .dropped = input.continuation.yield(buffer) {
-                input.continuation.finish(throwing: UtterError.message("Cloud transcription could not keep up with the microphone."))
+            let frame: CloudAudioFrame
+            if buffer.format.sampleRate == Double(CloudAudioChunker.sampleRate),
+               buffer.format.channelCount == 1,
+               let samples = buffer.floatChannelData?[0] {
+                frame = .samples(Array(UnsafeBufferPointer(start: samples, count: Int(buffer.frameLength))))
+            } else {
+                frame = .invalidFormat
+            }
+            if case .dropped = continuation.yield(frame) {
+                continuation.finish(throwing: UtterError.message("Cloud transcription could not keep up with the microphone."))
             }
         }
     }
@@ -41,12 +79,20 @@ import AVFoundation
                 try Task.checkCancellation()
                 return text
             } catch {
+                if error is CancellationError || (error as? URLError)?.code == .cancelled {
+                    throw CancellationError()
+                }
                 try Task.checkCancellation()
-                // Any failed chunk invalidates the joined result. Retry the complete WAV once.
+                if (error as? UtterError)?.isPermanent == true {
+                    throw error
+                }
+                // Retryable chunk failure invalidates the joined result. Retry the complete WAV once with snapshotted options.
+                return try await transport.transcribe(audioURL: audioURL, hints: hints, options: current.options)
             }
         }
         try Task.checkCancellation()
-        return try await transport.transcribe(audioURL: audioURL, hints: hints)
+        let options = CloudTranscriptionOptions(model: settings.sttModel, language: settings.sttLanguage)
+        return try await transport.transcribe(audioURL: audioURL, hints: hints, options: options)
     }
 
     func cancelRecording() {
@@ -55,40 +101,83 @@ import AVFoundation
         recording = nil
     }
 
-    private static func transcribe(_ buffers: AsyncThrowingStream<AVAudioPCMBuffer, Error>,
-                                   transport: CloudAudioTranscribing, hints: [String]) async throws -> String {
-        try await withThrowingTaskGroup(of: (Int, String).self) { group in
+    @MainActor private static func uploadChunk(
+        index: Int,
+        audio: Data,
+        transport: any CloudAudioTranscribing,
+        hints: [String],
+        options: CloudTranscriptionOptions
+    ) async throws -> (Int, String) {
+        (index, try await transport.transcribe(audio: audio, hints: hints, options: options))
+    }
+
+    nonisolated private static func transcribe(
+        _ frames: AsyncThrowingStream<CloudAudioFrame, Error>,
+        transport: any CloudAudioTranscribing,
+        hints: [String],
+        options: CloudTranscriptionOptions
+    ) async throws -> String {
+        let firstError = OSAllocatedUnfairLock<(any Error)?>(initialState: nil)
+        return try await withThrowingTaskGroup(of: (Int, String).self) { group in
             var chunker = CloudAudioChunker()
-            var iterator = buffers.makeAsyncIterator()
+            var iterator = frames.makeAsyncIterator()
             var results: [Int: String] = [:]
             var index = 0, pending = 0
             var finished = false
-            while !finished {
-                let chunks: [Data]
-                if let buffer = try await iterator.next() {
-                    guard buffer.format.sampleRate == Double(CloudAudioChunker.sampleRate),
-                          buffer.format.channelCount == 1, let samples = buffer.floatChannelData?[0] else {
-                        throw UtterError.message("Cloud live transcription received an unsupported audio format.")
+            do {
+                while !finished {
+                    if let failed = firstError.withLock({ $0 }) {
+                        throw failed
                     }
-                    chunks = chunker.append(UnsafeBufferPointer(start: samples, count: Int(buffer.frameLength)))
-                } else {
-                    chunks = chunker.finish().map { [$0] } ?? []
-                    finished = true
-                }
-                try Task.checkCancellation()
-                for audio in chunks {
-                    if pending == maximumConcurrentUploads, let (completed, text) = try await group.next() {
-                        results[completed] = text; pending -= 1
+                    let chunks: [Data]
+                    if let frame = try await iterator.next() {
+                        switch frame {
+                        case .samples(let samples):
+                            chunks = chunker.append(samples)
+                        case .invalidFormat:
+                            throw UtterError.message("Cloud live transcription received an unsupported audio format.")
+                        }
+                    } else {
+                        chunks = chunker.finish().map { [$0] } ?? []
+                        finished = true
                     }
                     try Task.checkCancellation()
-                    let chunkIndex = index
-                    group.addTask { @MainActor in
-                        (chunkIndex, try await transport.transcribe(audio: audio, hints: hints))
+                    for audio in chunks {
+                        if let failed = firstError.withLock({ $0 }) {
+                            throw failed
+                        }
+                        if pending == maximumConcurrentUploads, let (completed, text) = try await group.next() {
+                            results[completed] = text; pending -= 1
+                        }
+                        if let failed = firstError.withLock({ $0 }) {
+                            throw failed
+                        }
+                        try Task.checkCancellation()
+                        let chunkIndex = index
+                        group.addTask {
+                            do {
+                                return try await Self.uploadChunk(
+                                    index: chunkIndex,
+                                    audio: audio,
+                                    transport: transport,
+                                    hints: hints,
+                                    options: options
+                                )
+                            } catch {
+                                firstError.withLock { if $0 == nil { $0 = error } }
+                                throw error
+                            }
+                        }
+                        index += 1; pending += 1
                     }
-                    index += 1; pending += 1
                 }
+                while let (completed, text) = try await group.next() {
+                    results[completed] = text
+                }
+            } catch {
+                group.cancelAll()
+                throw error
             }
-            while let (completed, text) = try await group.next() { results[completed] = text }
             return ChunkTranscriptJoiner.join(results.sorted { $0.key < $1.key }.map(\.value))
         }
     }

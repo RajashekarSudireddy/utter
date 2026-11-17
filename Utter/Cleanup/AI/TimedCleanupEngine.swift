@@ -7,6 +7,10 @@ import Foundation
     nonisolated static let deadline: Duration = .seconds(deadlineSeconds)
     var timeout: Duration = Self.deadline
 
+    func prewarm() {
+        engine.prewarm()
+    }
+
     func clean(_ rawText: String, context: DictationContext) async throws -> String {
         try Task.checkCancellation()
         let pending = PendingCleanup()
