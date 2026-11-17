@@ -233,6 +233,41 @@ import Testing
         #expect(settings.takeMissingKeyNotice(for: .missingKey) == nil)
         #expect(CleanupSettings(defaults: defaults).takeMissingKeyNotice(for: .missingKey) == nil)
     }
+
+    @Test func postPasteMissingKeyCompletionDoesNotMaskActiveRecordingOverlay() async throws {
+        let name = "utter-postpaste-missingkey-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let model = AppModel(defaults: defaults)
+        let app = DictationContext(bundleID: "com.apple.TextEdit", appName: "TextEdit", processID: 42)
+        let completed = DictationCompleted(
+            raw: "hello world from utter",
+            cleaned: "hello world from utter",
+            app: app,
+            timestamp: Date(),
+            cleanupStatus: .missingKey
+        )
+
+        // Simulate Dictation #1's post-paste completion arriving after Dictation #2 has already entered .recording.
+        model.overlay.show(.recording)
+        model.overlay.model.level = 0.6
+        #expect(model.overlay.model.notice == nil)
+
+        // While overlay/pipeline is not .idle, RecordingOverlay refuses to mask active .recording,
+        // and AppModel only consumes/displays the missing-key notice when pipeline.state == .idle.
+        model.overlay.showNotice("Add an OpenRouter key in Settings for AI cleanup", duration: .seconds(6))
+        #expect(model.overlay.model.notice == nil)
+        #expect(model.overlay.model.state == .recording)
+        #expect(model.overlay.model.level == 0.6)
+
+        // When pipeline.state == .idle and overlay is .idle, onCompleted shows and records the one-time notice.
+        model.overlay.show(.idle)
+        #expect(model.pipeline.state == .idle)
+        model.pipeline.onCompleted?(completed)
+        #expect(model.overlay.model.notice == "Add an OpenRouter key in Settings for AI cleanup")
+        #expect(defaults.bool(forKey: "hasShownMissingCleanupKeyNotice"))
+        await model.shutdown()
+    }
 }
 
 @MainActor private final class IsolatedPermissionSystem: PermissionSystem {

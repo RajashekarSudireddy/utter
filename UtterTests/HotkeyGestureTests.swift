@@ -226,6 +226,76 @@ struct HotkeyGestureTests {
         #expect(actions == [.start])
     }
 
+    @Test func modifierEscapeChordNeverStartsHoldOrDoubleTapLockAcrossPresets() throws {
+        var clock: TimeInterval = 0
+        var hasPreCommitWork = false
+        let monitor = HotkeyMonitor(now: { clock })
+        monitor.canCancel = { hasPreCommitWork }
+        var actions: [HotkeyGesture.Action] = []
+        monitor.onAction = { actions.append($0) }
+
+        let cases: [(HotkeyPreset, UInt64)] = [
+            (.rightOption, CGEventFlags.maskAlternate.rawValue | 0x40),
+            (.rightCommand, CGEventFlags.maskCommand.rawValue | 0x10),
+            (.controlOption, CGEventFlags.maskControl.rawValue | 0x01 | CGEventFlags.maskAlternate.rawValue | 0x20),
+            (.fn, CGEventFlags.maskSecondaryFn.rawValue)
+        ]
+
+        for (preset, flags) in cases {
+            monitor.preset = preset
+            monitor.handleEvent(type: .flagsChanged, event: try flagsEvent(0))
+
+            // 1. Holding Modifier + Esc >= 150ms must disarm holdTimer and NEVER start recording.
+            clock += 1.0
+            monitor.handleEvent(type: .flagsChanged, event: try flagsEvent(flags))
+            #expect(monitor.hasScheduledHoldTimer)
+            clock += 0.03
+            monitor.handleEvent(type: .keyDown, event: try keyDownEvent(keyCode: 53, flags: flags))
+            #expect(!monitor.hasScheduledHoldTimer)
+            clock += 0.30
+            monitor.firePendingHoldTickForTesting()
+            #expect(actions.isEmpty)
+            monitor.handleEvent(type: .flagsChanged, event: try flagsEvent(0))
+
+            // 2. Tapping Modifier + Esc twice quickly (< 150ms each, within 350ms) must NEVER double-tap lock.
+            clock += 1.0
+            monitor.handleEvent(type: .flagsChanged, event: try flagsEvent(flags))
+            clock += 0.03
+            monitor.handleEvent(type: .keyDown, event: try keyDownEvent(keyCode: 53, flags: flags))
+            clock += 0.03
+            monitor.handleEvent(type: .flagsChanged, event: try flagsEvent(0))
+            clock += 0.10
+            monitor.handleEvent(type: .flagsChanged, event: try flagsEvent(flags))
+            clock += 0.03
+            monitor.handleEvent(type: .keyDown, event: try keyDownEvent(keyCode: 53, flags: flags))
+            clock += 0.03
+            monitor.handleEvent(type: .flagsChanged, event: try flagsEvent(0))
+            #expect(!monitor.isLocked)
+            #expect(actions.isEmpty)
+
+            // 3. Tapping Modifier + Esc first, then tapping clean Modifier within 350ms must NOT lock either.
+            clock += 1.0
+            monitor.handleEvent(type: .flagsChanged, event: try flagsEvent(flags))
+            clock += 0.03
+            monitor.handleEvent(type: .keyDown, event: try keyDownEvent(keyCode: 53, flags: flags))
+            clock += 0.03
+            monitor.handleEvent(type: .flagsChanged, event: try flagsEvent(0))
+            clock += 0.10
+            monitor.handleEvent(type: .flagsChanged, event: try flagsEvent(flags))
+            clock += 0.04
+            monitor.handleEvent(type: .flagsChanged, event: try flagsEvent(0))
+            #expect(!monitor.isLocked)
+            #expect(actions.isEmpty)
+        }
+
+        // 4. During active pre-commit processing (canCancel == true, gesture not recording), Option+Esc still must NOT cancel.
+        monitor.preset = .rightOption
+        hasPreCommitWork = true
+        let rightOpt = CGEventFlags.maskAlternate.rawValue | 0x40
+        monitor.handleEvent(type: .keyDown, event: try keyDownEvent(keyCode: 53, flags: rightOpt))
+        #expect(actions.isEmpty)
+    }
+
     @Test func tapDisabledOnlyCancelsDuringRecordingAndCanStartBlocksProcessingPresses() throws {
         var clock: TimeInterval = 0
         var recordingState = false

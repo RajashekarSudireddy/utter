@@ -197,20 +197,21 @@ extension HotkeyPreset {
     }
 
     private func handleEscape(event: CGEvent) {
-        guard event.getIntegerValueField(.keyboardEventAutorepeat) == 0 else { return }
-        let flags = event.flags
-        let holdingOnlyActiveHotkey = isDown && gesture.isRecording && !gesture.isLocked && preset.matchesExactly(flags)
-        guard holdingOnlyActiveHotkey || flags.intersection(Self.escapeDisallowedModifiers).isEmpty else { return }
-
         let gestureWasRecording = gesture.isRecording
+        guard event.getIntegerValueField(.keyboardEventAutorepeat) == 0 else {
+            if !gestureWasRecording { handleNonEscapeKeyDown(event: event) }
+            return
+        }
+        let flags = event.flags
+        let holdingOnlyActiveHotkey = isDown && gestureWasRecording && !gesture.isLocked && preset.matchesExactly(flags)
+        guard holdingOnlyActiveHotkey || flags.intersection(Self.escapeDisallowedModifiers).isEmpty else {
+            if !gestureWasRecording { handleNonEscapeKeyDown(event: event) }
+            return
+        }
+
         let hasPreCommitWork = gestureWasRecording || (canCancel?() ?? false)
         guard hasPreCommitWork else {
-            if gesture.remainingHoldDelay(at: now()) != nil {
-                if isDown || preset.anyModifierHeld(lastFlags) { awaitingRelease = true }
-                isDown = false
-                _ = gesture.handle(.escape, at: now())
-                cancelHoldTimer()
-            }
+            handleNonEscapeKeyDown(event: event)
             return
         }
 

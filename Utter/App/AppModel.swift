@@ -155,7 +155,8 @@ import SwiftUI
         pipeline.onCompleted = { [weak self] completed in
             guard let self else { return }
             if completed.app.bundleID == Bundle.main.bundleIdentifier, onboarding.step == .tryIt { onboarding.didDictate = true }
-            if let notice = self.settings.cleanup.takeMissingKeyNotice(for: completed.cleanupStatus) {
+            if self.pipeline.state == .idle,
+               let notice = self.settings.cleanup.takeMissingKeyNotice(for: completed.cleanupStatus) {
                 overlay.showNotice(notice, duration: .seconds(6))
             }
             do { try self.personalData.record(completed) } catch { self.personalData.errorMessage = error.localizedDescription }

@@ -56,6 +56,7 @@ private final class OverlayPanel: NSPanel {
     }
 
     func showNotice(_ message: String, duration: Duration? = nil) {
+        guard model.state == .idle else { return }
         noticeTask?.cancel()
         model.notice = message
         presentPanel()

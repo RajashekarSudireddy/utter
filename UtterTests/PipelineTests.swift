@@ -441,6 +441,73 @@ import SwiftData
         #expect(pipeline.state == .idle)
     }
 
+    @Test func postPasteMissingKeyCompletionDuringNextRecordingDefersNoticeUntilIdle() async throws {
+        struct EmptyKeyStorage: APIKeyStorage {
+            func read() throws -> String { "" }
+            func save(_ key: String) throws {}
+        }
+        let name = "utter-deferred-key-notice-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let settings = CleanupSettings(defaults: defaults)
+        settings.engine = .openRouter
+        let cleanup = SelectedCleanupEngine(settings: settings, apiKeyStore: APIKeyStore(storage: EmptyKeyStorage()))
+        let inserter = MockInserter(), stt = MockTranscription()
+        let overlay = RecordingOverlay()
+        var firstRestoreContinuation: CheckedContinuation<Void, Never>?
+        var didPasteFirst = false
+        inserter.afterPaste = {
+            if !didPasteFirst { didPasteFirst = true }
+        }
+        inserter.postPasteOperation = { _ in
+            if firstRestoreContinuation == nil {
+                await withCheckedContinuation { firstRestoreContinuation = $0 }
+            }
+        }
+        let pipeline = DictationPipeline(
+            recorder: MockRecorder(),
+            transcription: stt,
+            cleanup: cleanup,
+            inserter: inserter,
+            removeFile: { _ in },
+            frontmostApp: { app }
+        )
+        var completions = 0
+        pipeline.onStateChange = { overlay.show($0) }
+        pipeline.onCompleted = { completed in
+            completions += 1
+            if pipeline.state == .idle, let notice = settings.takeMissingKeyNotice(for: completed.cleanupStatus) {
+                overlay.showNotice(notice, duration: .seconds(6))
+            }
+        }
+
+        // Dictation #1 pastes with .missingKey, then pauses during 350ms restore.
+        pipeline.start(); pipeline.stop()
+        await settle { didPasteFirst && firstRestoreContinuation != nil }
+
+        // User cancels post-paste and immediately starts Dictation #2 (.recording).
+        pipeline.cancel()
+        pipeline.start()
+        #expect(pipeline.state == .recording)
+        #expect(overlay.model.state == .recording)
+
+        // Dictation #1 finishes its 350ms restore while Dictation #2 is .recording:
+        // must NOT clobber .recording overlay or consume the one-time notice flag.
+        firstRestoreContinuation?.resume()
+        await settle { completions == 1 }
+        #expect(overlay.model.state == .recording)
+        #expect(overlay.model.notice == nil)
+        #expect(!defaults.bool(forKey: "hasShownMissingCleanupKeyNotice"))
+
+        // Dictation #2 finishes in .idle and displays the deferred one-time missing-key notice.
+        inserter.postPasteOperation = nil
+        pipeline.stop()
+        await settle { completions == 2 }
+        #expect(pipeline.state == .idle)
+        #expect(overlay.model.notice == "Add an OpenRouter key in Settings for AI cleanup")
+        #expect(defaults.bool(forKey: "hasShownMissingCleanupKeyNotice"))
+    }
+
     @Test func cancellationDuringCleanupNeverPastesRawOrNotifies() async {
         let cleanup = MockCleanup(), inserter = MockInserter()
         cleanup.suspended = true
