@@ -1,8 +1,9 @@
+import Darwin
 import Foundation
 import Testing
 @testable import Utter
 
-final class FakeAPIKeyStorage: APIKeyStorage {
+final class FakeAPIKeyStorage: APIKeyStorage, @unchecked Sendable {
     var key = "test-key"
     var reads = 0
     var failRead = false
@@ -22,21 +23,26 @@ private final class APIKeyRequestProtocol: URLProtocol {
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
-        let authorization = request.value(forHTTPHeaderField: "Authorization") ?? ""
-        let body: [String: Any] = request.url?.path.hasSuffix("transcriptions") == true
-            ? ["text": authorization]
-            : ["choices": [["message": ["content": authorization], "finish_reason": "stop"]]]
-        let data = try! JSONSerialization.data(withJSONObject: body)
-        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
-        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: data)
-        client?.urlProtocolDidFinishLoading(self)
+        do {
+            let authorization = request.value(forHTTPHeaderField: "Authorization") ?? ""
+            let body: [String: Any] = request.url?.path.hasSuffix("transcriptions") == true
+                ? ["text": authorization]
+                : ["choices": [["message": ["content": authorization], "finish_reason": "stop"]]]
+            let data = try JSONSerialization.data(withJSONObject: body)
+            let url = try #require(request.url)
+            let response = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+        } catch {
+            client?.urlProtocol(self, didFailWithError: error)
+        }
     }
     override func stopLoading() { }
 }
 
 struct FileAPIKeyStorageTests {
-    @Test func roundTripAndReplacementHavePrivatePermissions() throws {
+    @Test func roundTripAndReplacementHavePrivatePermissionsAndBackupExclusion() throws {
         let support = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: support) }
         let storage = FileAPIKeyStorage(applicationSupportDirectory: support)
@@ -50,7 +56,10 @@ struct FileAPIKeyStorageTests {
         let original = try manager.attributesOfItem(atPath: storage.fileURL.path)
         #expect(original[.posixPermissions] as? Int == 0o600)
         #expect(try manager.attributesOfItem(atPath: directory.path)[.posixPermissions] as? Int == 0o700)
-        // Replacing an existing file also repairs permissions and publishes a new inode.
+        #expect(try storage.fileURL.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+        #expect(try directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+
+        // Replacing an existing file also repairs directory/file permissions and publishes a new inode.
         try manager.setAttributes([.posixPermissions: 0o644], ofItemAtPath: storage.fileURL.path)
         try manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory.path)
         try storage.save(" replacement-key ")
@@ -59,7 +68,38 @@ struct FileAPIKeyStorageTests {
         #expect(replaced[.posixPermissions] as? Int == 0o600)
         #expect(replaced[.systemFileNumber] as? UInt64 != original[.systemFileNumber] as? UInt64)
         #expect(try manager.attributesOfItem(atPath: directory.path)[.posixPermissions] as? Int == 0o700)
+        #expect(try storage.fileURL.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
         #expect(try manager.contentsOfDirectory(atPath: directory.path) == ["openrouter-key"])
+    }
+
+    @Test func stripsEmbeddedNewlinesAndWhitespaceAndRepairsReadPermissions() throws {
+        let support = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: support) }
+        let storage = FileAPIKeyStorage(applicationSupportDirectory: support)
+        try storage.save("  sk-or-v1-abc\r\ndef\tghi \n ")
+        #expect(try String(contentsOf: storage.fileURL, encoding: .utf8) == "sk-or-v1-abcdefghi")
+        #expect(try storage.read() == "sk-or-v1-abcdefghi")
+
+        // Even if edited externally with embedded newlines and 0644 mode, read() strips whitespace and repairs 0600.
+        try Data(" \nsk-or-v1-line1\r\nline2\t".utf8).write(to: storage.fileURL)
+        _ = Darwin.chmod(storage.fileURL.path, 0o644)
+        #expect(try storage.read() == "sk-or-v1-line1line2")
+        #expect(try FileManager.default.attributesOfItem(atPath: storage.fileURL.path)[.posixPermissions] as? Int == 0o600)
+    }
+
+    @Test func rejectsSymlinksAndInvalidUTF8() throws {
+        let support = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: support) }
+        let storage = FileAPIKeyStorage(applicationSupportDirectory: support)
+        try storage.save("key")
+        try Data([0xff]).write(to: storage.fileURL)
+        #expect(throws: (any Error).self) { try storage.read() }
+
+        let target = support.appendingPathComponent("secret-target")
+        try Data("stolen".utf8).write(to: target)
+        try FileManager.default.removeItem(at: storage.fileURL)
+        try FileManager.default.createSymbolicLink(at: storage.fileURL, withDestinationURL: target)
+        #expect(throws: (any Error).self) { try storage.read() }
     }
 
     @Test func emptyDeletesAndMissingDeleteIsHarmless() throws {
@@ -72,17 +112,6 @@ struct FileAPIKeyStorageTests {
         #expect(!FileManager.default.fileExists(atPath: storage.fileURL.path))
         #expect(try storage.read().isEmpty)
         try storage.save("")
-    }
-
-    @Test func readsTrimWhitespaceAndRejectInvalidData() throws {
-        let support = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: support) }
-        let storage = FileAPIKeyStorage(applicationSupportDirectory: support)
-        try storage.save("key")
-        try Data(" \nexternal-key\t".utf8).write(to: storage.fileURL)
-        #expect(try storage.read() == "external-key")
-        try Data([0xff]).write(to: storage.fileURL)
-        #expect(throws: (any Error).self) { try storage.read() }
     }
 }
 
@@ -111,7 +140,7 @@ struct FileAPIKeyStorageTests {
             #expect(try await transcription.transcribe(audio: Data([0, 1]), hints: nil) == "Bearer test-key")
             #expect(try await cleanup.clean("raw", context: context) == "Bearer test-key")
         }
-        try cache.save("  replacement-key\n")
+        try cache.save("  replacement\r\n-key\t\n")
         #expect(storage.key == "replacement-key")
         #expect(try await transcription.transcribe(audioURL: audio, hints: nil) == "Bearer replacement-key")
         #expect(try await cleanup.clean("raw", context: context) == "Bearer replacement-key")
@@ -128,18 +157,28 @@ struct FileAPIKeyStorageTests {
         #expect(storage.reads == 1)
     }
 
-    @Test func failedSavePreservesCacheAndReadFailureCanRecoverBySaving() throws {
+    @Test func readFailureIsNotCachedPermanentlyAndFailedSavePreservesCache() throws {
         let storage = FakeAPIKeyStorage()
         storage.failRead = true
         let cache = APIKeyStore(storage: storage)
-        #expect(throws: (any Error).self) { try cache.read() }
-        #expect(throws: (any Error).self) { try cache.read() }
         #expect(storage.reads == 1)
+        #expect(throws: (any Error).self) { try cache.read() }
+        #expect(storage.reads == 2)
+
+        // Transient launch read error recovers automatically on the next read() once readable.
+        storage.failRead = false
+        storage.key = "  recovered\nkey "
+        #expect(try cache.read() == "recoveredkey")
+        #expect(storage.reads == 3)
+        // Once read succeeds, subsequent reads use the in-memory cache without hitting disk again.
+        #expect(try cache.read() == "recoveredkey")
+        #expect(storage.reads == 3)
+
         try cache.save("replacement")
         #expect(try cache.read() == "replacement")
         storage.failSave = true
         #expect(throws: (any Error).self) { try cache.save("") }
         #expect(try cache.read() == "replacement")
-        #expect(storage.reads == 1)
+        #expect(storage.reads == 3)
     }
 }

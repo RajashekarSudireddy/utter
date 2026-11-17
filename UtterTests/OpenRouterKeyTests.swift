@@ -21,8 +21,9 @@ private final class KeyTestURLProtocol: URLProtocol {
 }
 
 struct OpenRouterKeyTests {
-    @Test func requestAndTransport() async throws {
-        let request = try OpenRouterKeyTest.request(key: "  test-key\n")
+    @Test func requestStripsEmbeddedNewlinesAndValidatesTransport() async throws {
+        let request = try OpenRouterKeyTest.request(key: "  test-\r\nkey\t\n")
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer test-key")
         #expect(request.httpBody == nil)
         #expect(request.timeoutInterval == 15)
         #expect(request.cachePolicy == .reloadIgnoringLocalCacheData)
@@ -30,7 +31,7 @@ struct OpenRouterKeyTests {
         config.protocolClasses = [KeyTestURLProtocol.self]
         let session = URLSession(configuration: config)
         defer { session.invalidateAndCancel() }
-        let info = try await OpenRouterKeyTest.test(key: "test-key", session: session)
+        let info = try await OpenRouterKeyTest.test(key: "test-\nkey", session: session)
         #expect(info.usage == 2.5)
         #expect(info.limitRemaining == 7.5)
         #expect(info.message.contains("Remaining key limit"))
@@ -46,7 +47,7 @@ struct OpenRouterKeyTests {
     }
 
     @Test func rejectsEmptyKeyInvalidResponseAndHTTPFailures() {
-        #expect(throws: (any Error).self) { try OpenRouterKeyTest.request(key: " \n") }
+        #expect(throws: (any Error).self) { try OpenRouterKeyTest.request(key: " \r\n\t ") }
         #expect(throws: (any Error).self) { try OpenRouterKeyTest.decode(Data("{}".utf8), status: 200) }
         #expect(throws: (any Error).self) { try OpenRouterKeyTest.decode(Data(#"{"data":{"usage":"invalid"}}"#.utf8), status: 200) }
         for status in [401, 402, 429, 500] {
@@ -58,5 +59,29 @@ struct OpenRouterKeyTests {
                 if status == 401 { #expect(error.localizedDescription.contains("rejected the API key")) }
             }
         }
+    }
+
+    @MainActor @Test func setupContinueAutoSavesTypedDraftWithoutClobberingSavedKey() throws {
+        let storage = FakeAPIKeyStorage()
+        storage.key = ""
+        let store = APIKeyStore(storage: storage)
+        #expect(!store.hasKey)
+
+        var draft = "  sk-or-v1-setup\nkey  "
+        try SetupView.commitKeyDraft(&draft, to: store)
+        #expect(draft.isEmpty)
+        #expect(try store.read() == "sk-or-v1-setupkey")
+        #expect(store.hasKey)
+
+        // Continuing again with an empty draft leaves the saved key untouched.
+        var emptyDraft = " \n "
+        try SetupView.commitKeyDraft(&emptyDraft, to: store)
+        #expect(try store.read() == "sk-or-v1-setupkey")
+
+        // Save failure preserves the draft and throws so Setup does not silently discard it.
+        storage.failSave = true
+        var failingDraft = "sk-or-v1-new"
+        #expect(throws: (any Error).self) { try SetupView.commitKeyDraft(&failingDraft, to: store) }
+        #expect(failingDraft == "sk-or-v1-new")
     }
 }

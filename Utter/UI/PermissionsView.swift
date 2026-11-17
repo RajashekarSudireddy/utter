@@ -1,8 +1,16 @@
+import ApplicationServices
 import SwiftUI
 
 struct PermissionsView: View {
     let permissions: PermissionManager
     let relaunch: () -> Void
+    @State private var relaunching = false
+
+    static func requestButtonTitle(granted: Bool, requested: Bool) -> String? {
+        guard !granted else { return nil }
+        return requested ? "Request Again" : "Request Access"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             Text("Allow these permissions to dictate into the app you’re using. Status updates automatically.")
@@ -29,12 +37,20 @@ struct PermissionsView: View {
             if permissions.needsRelaunch {
                 HStack {
                     Text("Quit and reopen Utter").foregroundStyle(.orange)
-                    Button("Quit and reopen Utter", action: relaunch)
+                    Button("Quit and reopen Utter") {
+                        guard !relaunching else { return }
+                        relaunching = true
+                        relaunch()
+                    }
+                    .disabled(relaunching)
                 }
             }
         }
-
+        .onChange(of: permissions.needsRelaunch) { _, needsRelaunch in
+            if !needsRelaunch { relaunching = false }
+        }
     }
+
     private func permission(_ name: String, detail: String, granted: Bool,
                             request: @escaping () -> Void, pane: String, requested: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -50,9 +66,28 @@ struct PermissionsView: View {
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             HStack {
-                if !granted && !requested { Button("Request Access", action: request) }
+                if let buttonTitle = Self.requestButtonTitle(granted: granted, requested: requested) {
+                    Button(buttonTitle) {
+                        if requested { retriggerTCCRegistration(for: pane) }
+                        request()
+                    }
+                }
                 Button("Open System Settings") { permissions.openPane(pane) }
             }
+        }
+    }
+
+    private func retriggerTCCRegistration(for pane: String) {
+        guard NSClassFromString("XCTestCase") == nil,
+              ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
+        switch pane {
+        case "Privacy_Accessibility":
+            let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
+            _ = AXIsProcessTrustedWithOptions(options)
+        case "Privacy_ListenEvent":
+            _ = CGRequestListenEventAccess()
+        default:
+            break
         }
     }
 }

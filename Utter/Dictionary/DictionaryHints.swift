@@ -10,14 +10,33 @@ enum DictionaryHints {
         var result: [String] = []
         var seen: Set<String> = []
         var length = 0
-        for term in terms {
-            let term = String(term.trimmingCharacters(in: .whitespacesAndNewlines).prefix(maxTermLength))
-            guard !term.isEmpty, seen.insert(term.lowercased()).inserted else { continue }
+        for rawTerm in terms {
+            let term = truncate(rawTerm)
+            guard !term.isEmpty,
+                  seen.insert(term.precomposedStringWithCanonicalMapping.lowercased()).inserted else { continue }
             let cost = term.count + (result.isEmpty ? 0 : 2)
             guard length + cost <= maxTotalLength else { continue }
-            result.append(term); length += cost
+            result.append(term)
+            length += cost
             if result.count == maxCount { break }
         }
         return result
+    }
+
+    private static func truncate(_ raw: String) -> String {
+        let collapsed = raw
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        guard collapsed.count > maxTermLength else { return collapsed }
+        let prefix = collapsed.prefix(maxTermLength)
+        if collapsed[prefix.endIndex].isWhitespace {
+            return prefix.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let lastSpace = prefix.lastIndex(where: \.isWhitespace) {
+            let wordBounded = prefix[..<lastSpace].trimmingCharacters(in: .whitespacesAndNewlines)
+            if !wordBounded.isEmpty { return wordBounded }
+        }
+        return prefix.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

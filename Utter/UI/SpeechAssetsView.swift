@@ -5,8 +5,12 @@ struct SpeechAssetsView: View {
     let assets: SpeechAssetSettings
     let language: String
     var body: some View {
+        let isReady: Bool = {
+            if case .ready = assets.availability { return true }
+            return false
+        }()
         VStack(alignment: .leading, spacing: 12) {
-            Text("Transcribes live on this Mac. Download speech assets once for your language. OpenRouter fallback is used only if you save a key.")
+            Text("Transcribes live on this Mac. Download speech assets once for your language. Optional OpenRouter fallback can be enabled in Settings.")
                 .font(.callout).foregroundStyle(.secondary)
             switch assets.availability {
             case .ready(let locale):
@@ -25,7 +29,7 @@ struct SpeechAssetsView: View {
                 if let progress = assets.progress { ProgressView(progress).accessibilityLabel("Speech asset download") }
                 else { ProgressView("Preparing speech download…").controlSize(.small) }
             }
-            if let error = assets.errorMessage {
+            if !isReady, let error = assets.errorMessage {
                 Text("Download failed: \(error) Try Download Speech Assets again.")
                     .font(.callout).foregroundStyle(.red).textSelection(.enabled)
             }
