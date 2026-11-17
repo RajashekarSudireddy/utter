@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-enum HistoryRetention: String, CaseIterable, Identifiable {
+enum HistoryRetention: String, CaseIterable, Identifiable, Sendable {
     case forever, thirtyDays, sevenDays, off
     var id: String { rawValue }
     var title: String {

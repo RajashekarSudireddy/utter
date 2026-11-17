@@ -9,14 +9,22 @@ struct DictionaryView: View {
     @State private var replacement = ""
     @State private var message = ""
 
-    private var filtered: [DictionaryEntry] {
-        store.entries.filter {
-            search.isEmpty || $0.term.localizedStandardContains(search) || ($0.replacement?.localizedStandardContains(search) == true)
+    static func matching(_ entries: [DictionaryEntry], query: String) -> [DictionaryEntry] {
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return entries }
+        return entries.filter {
+            $0.term.localizedStandardContains(query) || ($0.replacement?.localizedStandardContains(query) == true)
         }
     }
-    private var selected: DictionaryEntry? { store.entries.first { $0.id == selectedID } }
+
+    static func resolvedSelection(selectedID: UUID?, in filtered: [DictionaryEntry]) -> DictionaryEntry? {
+        guard let selectedID else { return nil }
+        return filtered.first { $0.id == selectedID }
+    }
 
     var body: some View {
+        let filteredEntries = Self.matching(store.entries, query: search)
+        let selectedEntry = Self.resolvedSelection(selectedID: selectedID, in: filteredEntries)
         VStack(alignment: .leading, spacing: 16) {
             HStack {
                 Text("Dictionary").font(.title2).bold()
@@ -28,7 +36,7 @@ struct DictionaryView: View {
             TextField("Search dictionary", text: $search)
                 .accessibilityLabel("Search dictionary")
             List(selection: $selectedID) {
-                ForEach(filtered) { entry in
+                ForEach(filteredEntries) { entry in
                     HStack {
                         Text(entry.term)
                         Spacer()
@@ -38,22 +46,31 @@ struct DictionaryView: View {
                 }
             }
             .overlay {
-                if filtered.isEmpty {
-                    ContentUnavailableView(search.isEmpty ? "No dictionary entries" : "No matches", systemImage: "character.book.closed",
+                if filteredEntries.isEmpty {
+                    ContentUnavailableView(search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "No dictionary entries" : "No matches",
+                                           systemImage: "character.book.closed",
                                            description: Text("Add a term below, or change your search."))
                 }
             }
+            .onChange(of: search) {
+                if selectedID != nil, Self.resolvedSelection(selectedID: selectedID, in: Self.matching(store.entries, query: search)) == nil {
+                    selectedID = nil
+                }
+            }
             .onChange(of: selectedID) {
-                term = selected?.term ?? ""; replacement = selected?.replacement ?? ""; message = ""
+                let current = Self.resolvedSelection(selectedID: selectedID, in: Self.matching(store.entries, query: search))
+                term = current?.term ?? ""
+                replacement = current?.replacement ?? ""
+                message = ""
             }
             Form {
                 TextField("Term / heard as", text: $term)
                 TextField("Write as (optional)", text: $replacement)
             }
             HStack {
-                Button(selected == nil ? "Add Entry" : "Save Changes") {
+                Button(selectedEntry == nil ? "Add Entry" : "Save Changes") {
                     do {
-                        if let selected { try store.editEntry(selected, term: term, replacement: replacement) }
+                        if let selectedEntry { try store.editEntry(selectedEntry, term: term, replacement: replacement) }
                         else { try store.addEntry(term: term, replacement: replacement) }
                         reset()
                     } catch { message = error.localizedDescription }
@@ -63,13 +80,14 @@ struct DictionaryView: View {
                 Button("New Entry") { reset() }
                 Spacer()
                 Button("Delete", role: .destructive) {
-                    guard let selected else { return }
-                    do { try store.deleteEntry(selected); reset() } catch { message = error.localizedDescription }
-                }.disabled(selected == nil)
+                    guard let selectedEntry else { return }
+                    do { try store.deleteEntry(selectedEntry); reset() } catch { message = error.localizedDescription }
+                }.disabled(selectedEntry == nil)
             }
             if !message.isEmpty { Text(message).foregroundStyle(.red).textSelection(.enabled) }
         }
         .padding(20).frame(minWidth: 520, idealWidth: 580, minHeight: 540, idealHeight: 620)
     }
+
     private func reset() { selectedID = nil; term = ""; replacement = ""; message = "" }
 }

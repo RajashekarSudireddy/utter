@@ -10,7 +10,7 @@ enum OpenRouterEndpoint {
     }
 }
 
-struct OpenRouterKeyInfo: Decodable, Equatable {
+struct OpenRouterKeyInfo: Decodable, Equatable, Sendable {
     let usage: Double
     let limitRemaining: Double?
     enum CodingKeys: String, CodingKey { case usage; case limitRemaining = "limit_remaining" }
@@ -24,7 +24,7 @@ struct OpenRouterKeyInfo: Decodable, Equatable {
 
 enum OpenRouterKeyTest {
     static func request(key: String) throws -> URLRequest {
-        let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = APIKeyStore.normalize(key)
         guard !key.isEmpty else { throw UtterError.message("Paste or save an OpenRouter key first.") }
         var request = URLRequest(url: try OpenRouterEndpoint.url("https://openrouter.ai/api/v1/key"))
         request.httpMethod = "GET"

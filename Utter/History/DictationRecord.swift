@@ -36,8 +36,20 @@ extension DictationRecord {
 
     static func matching(_ records: [DictationRecord], query: String) -> [DictationRecord] {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return records }
         return records.filter {
-            query.isEmpty || $0.rawText.localizedStandardContains(query) || $0.cleanedText.localizedStandardContains(query)
+            $0.rawText.localizedStandardContains(query) || $0.cleanedText.localizedStandardContains(query)
         }
+    }
+
+    static func groupedByDay(_ records: [DictationRecord], calendar: Calendar = .current) -> [(day: Date, records: [DictationRecord])] {
+        var buckets: [Date: [DictationRecord]] = [:]
+        for record in records {
+            let day = calendar.startOfDay(for: record.timestamp)
+            buckets[day, default: []].append(record)
+        }
+        return buckets
+            .map { (day: $0.key, records: $0.value) }
+            .sorted { $0.day > $1.day }
     }
 }
