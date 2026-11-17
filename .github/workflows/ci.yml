@@ -12,37 +12,65 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  HOMEBREW_NO_AUTO_UPDATE: '1'
+
 jobs:
   build-and-test:
     runs-on: macos-26
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - name: Check installer privilege handling
+      - name: Lint shell scripts
+        run: |
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            brew install shellcheck
+          fi
+          shellcheck install.sh scripts/*.sh
+      - name: Check installer script
         run: bash scripts/test-install.sh
       - name: Select Xcode and require macOS 26 SDK
         id: xcode
         run: scripts/select-ci-xcode.sh
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
       - name: Cache derived data outside the checkout
         uses: actions/cache@v4
         with:
           path: ~/Library/Caches/utter-build
-          key: utter-ci-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.xcode-build }}-${{ hashFiles('project.yml', 'Config.xcconfig') }}-${{ github.sha }}
+          key: utter-ci-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.xcode-build }}-${{ hashFiles('project.yml', 'Config.xcconfig', '.github/workflows/ci.yml') }}
           restore-keys: |
-            utter-ci-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.xcode-build }}-${{ hashFiles('project.yml', 'Config.xcconfig') }}-
+            utter-ci-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.xcode-build }}-
       - name: Generate project
         run: xcodegen
-      - name: Build
+      - name: Build Debug
         run: >-
           xcodebuild -project Utter.xcodeproj -scheme Utter -configuration Debug
           -destination 'platform=macOS,arch=arm64'
           -derivedDataPath "$HOME/Library/Caches/utter-build"
           CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= build
-      - name: Test
+      - name: Test Debug
         run: >-
           xcodebuild -project Utter.xcodeproj -scheme Utter -configuration Debug
           -destination 'platform=macOS,arch=arm64'
           -derivedDataPath "$HOME/Library/Caches/utter-build"
           CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= test
+      - name: Build Release and verify DMG packaging
+        run: |
+          xcodebuild -project Utter.xcodeproj -scheme Utter -configuration Release \
+            -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath "$HOME/Library/Caches/utter-build" \
+            CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= build
+          version=$(xcodebuild -project Utter.xcodeproj -scheme Utter -configuration Release \
+            -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath "$HOME/Library/Caches/utter-build" \
+            -showBuildSettings -json | /usr/bin/plutil -extract 0.buildSettings.MARKETING_VERSION raw -o - -)
+          app="$HOME/Library/Caches/utter-build/Build/Products/Release/Utter.app"
+          scripts/make-dmg.sh "$app" "$version"
+          scripts/test-dmg.sh "dist/Utter-$version.dmg"
+      - name: Prune test result bundles before saving cache
+        if: always()
+        run: rm -rf "$HOME/Library/Caches/utter-build/Logs/Test"/*.xcresult

@@ -37,11 +37,12 @@ if ! command -v xcodegen >/dev/null 2>&1; then
     fail 'XcodeGen is missing. Install Homebrew yourself from https://brew.sh, then run brew install xcodegen and rerun ./install.sh.'
   fi
   printf 'Installing XcodeGen with Homebrew…\n'
-  brew install xcodegen
+  HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
 fi
 
 repo_dir=$(cd "$(dirname "$0")" && pwd)
 derived_data="$HOME/Library/Caches/utter-build"
+lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 cd "$repo_dir"
 printf 'Generating the Xcode project…\n'
 xcodegen
@@ -52,20 +53,34 @@ xcodebuild -project Utter.xcodeproj -scheme Utter -configuration Release \
 product="$derived_data/Build/Products/Release/Utter.app"
 xattr -cr "$product"
 codesign --verify --deep --strict "$product"
+if [[ -x "$lsregister" ]]; then
+  "$lsregister" -u "$product" >/dev/null 2>&1 || true
+fi
 
-if pgrep -x Utter >/dev/null; then
+# Quit any running Utter owned by the current user before replacing it.
+uid=$(id -u)
+if pgrep -u "$uid" -x Utter >/dev/null; then
   printf 'Quitting Utter before replacing it…\n'
-  osascript -e 'tell application id "com.rajashekar.utter" to quit'
-  for ((attempt = 0; attempt < 20; attempt++)); do
-    if ! pgrep -x Utter >/dev/null; then break; fi
+  osascript -e 'tell application id "com.rajashekar.utter" to quit' >/dev/null 2>&1 || true
+  for ((attempt = 0; attempt < 10; attempt++)); do
+    if ! pgrep -u "$uid" -x Utter >/dev/null; then break; fi
     sleep 0.5
   done
-  if pgrep -x Utter >/dev/null; then fail 'Utter is still running. Quit it and rerun this script.'; fi
+  if pgrep -u "$uid" -x Utter >/dev/null; then
+    while IFS= read -r pid; do
+      kill -TERM "$pid" 2>/dev/null || true
+    done < <(pgrep -u "$uid" -x Utter || true)
+    for ((attempt = 0; attempt < 10; attempt++)); do
+      if ! pgrep -u "$uid" -x Utter >/dev/null; then break; fi
+      sleep 0.5
+    done
+  fi
+  if pgrep -u "$uid" -x Utter >/dev/null; then fail 'Utter is still running. Quit it and rerun this script.'; fi
 fi
 
 # Stage on the destination volume so a failed copy leaves the installed app intact.
 install_with_sudo=false
-if [[ ! -w /Applications || ( -e /Applications/Utter.app && ! -w /Applications/Utter.app ) ]]; then
+if [[ ! -w /Applications || ( -e /Applications/Utter.app && ( ! -w /Applications/Utter.app || ! -O /Applications/Utter.app ) ) ]]; then
   install_with_sudo=true
 fi
 # Keep this choice after moving the old app: the stage still has its original owner.
@@ -95,6 +110,10 @@ if ! as_admin mv "$stage/Utter.app" /Applications/Utter.app; then
   fail 'Could not install Utter.'
 fi
 
+# Post-install LaunchServices cleanup and permission reset.
+if [[ -x "$lsregister" ]]; then
+  "$lsregister" -u "$product" >/dev/null 2>&1 || true
+fi
 if "$reset_permissions"; then
   printf 'Resetting stale privacy permissions: ad-hoc signatures change after updates.\n'
   for service in Accessibility ListenEvent; do
@@ -102,6 +121,8 @@ if "$reset_permissions"; then
       printf 'Could not reset %s. Remove Utter manually in System Settings → Privacy & Security, then grant access again.\n' "$service" >&2
     fi
   done
+  defaults delete com.rajashekar.utter permissions.accessibilityRequested >/dev/null 2>&1 || true
+  defaults delete com.rajashekar.utter permissions.inputMonitoringRequested >/dev/null 2>&1 || true
 fi
 open /Applications/Utter.app
 printf '\nUtter is installed. Grant Accessibility + Input Monitoring when asked\n'

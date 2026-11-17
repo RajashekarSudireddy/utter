@@ -23,10 +23,20 @@ trap 'rm -rf "$stage"' EXIT
 ditto --norsrc --noextattr "$app_path" "$stage/Utter.app"
 xattr -cr "$stage/Utter.app"
 codesign --verify --deep --strict "$stage/Utter.app"
+entitlements=$(codesign -d --entitlements - --xml "$stage/Utter.app" 2>/dev/null)
+[[ "$(printf '%s\n' "$entitlements" | /usr/libexec/PlistBuddy -c 'Print :com.apple.security.device.audio-input' /dev/stdin 2>/dev/null)" == true ]] || {
+  echo 'Utter.app is missing com.apple.security.device.audio-input entitlement.' >&2
+  exit 1
+}
+if grep -q 'get-task-allow' <<< "$entitlements"; then
+  echo 'Release Utter.app must not contain get-task-allow.' >&2
+  exit 1
+fi
 ln -s /Applications "$stage/Applications"
 output="$repo_dir/dist/Utter-$version.dmg"
+rm -f "$output" "$output.sha256"
 printf 'Creating %s…\n' "$output"
-hdiutil create -volname "Utter $version" -srcfolder "$stage" -ov -format UDZO "$output"
+diskutil image create from --format UDZO --volumeName "Utter $version" "$stage" "$output"
 cd "$repo_dir/dist"
 shasum -a 256 "Utter-$version.dmg" > "Utter-$version.dmg.sha256"
 printf 'Created %s and %s.sha256\n' "$output" "$output"

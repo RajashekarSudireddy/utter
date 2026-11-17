@@ -9,5 +9,5 @@
 <key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
 <key>LSMinimumSystemVersion</key><string>$(MACOSX_DEPLOYMENT_TARGET)</string>
 <key>LSUIElement</key><true/>
-<key>NSMicrophoneUsageDescription</key><string>Utter records your voice for live on-device transcription, or sends the recording to OpenRouter when using cloud transcription or fallback.</string>
+<key>NSMicrophoneUsageDescription</key><string>Utter records your voice for live on-device transcription, or sends the recording to OpenRouter when cloud transcription or cloud fallback is enabled.</string>
 </dict></plist>

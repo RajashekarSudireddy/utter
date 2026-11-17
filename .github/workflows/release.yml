@@ -2,7 +2,9 @@ name: Release DMG
 
 on:
   push:
-    tags: ['v*.*.*']
+    tags:
+      - 'v[0-9]*.[0-9]*.[0-9]*'
+      - '!v*-*'
 
 permissions:
   contents: write
@@ -11,34 +13,64 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  HOMEBREW_NO_AUTO_UPDATE: '1'
+
 jobs:
   release:
     runs-on: macos-26
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - name: Validate release tag format
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Tag $RELEASE_TAG must use exact vX.Y.Z format."
+            exit 1
+          fi
+      - name: Lint and test installer scripts
+        run: |
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            brew install shellcheck
+          fi
+          shellcheck install.sh scripts/*.sh
+          bash scripts/test-install.sh
       - name: Select Xcode and require macOS 26 SDK
         run: scripts/select-ci-xcode.sh
       - name: Install XcodeGen
-        run: brew install xcodegen
-      - name: Generate project and check tag
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+      - name: Generate project and check tag matches MARKETING_VERSION
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           xcodegen
-          version=$(xcodebuild -project Utter.xcodeproj -scheme Utter -configuration Release -showBuildSettings -json | /usr/bin/plutil -extract 0.buildSettings.MARKETING_VERSION raw -o - -)
+          version=$(xcodebuild -project Utter.xcodeproj -scheme Utter -configuration Release \
+            -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath "$HOME/Library/Caches/utter-build" \
+            -showBuildSettings -json | /usr/bin/plutil -extract 0.buildSettings.MARKETING_VERSION raw -o - -)
           if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ || "$RELEASE_TAG" != "v$version" ]]; then
             echo "::error::Tag $RELEASE_TAG must exactly match MARKETING_VERSION (v$version) in project.yml."
             exit 1
           fi
           echo "RELEASE_VERSION=$version" >> "$GITHUB_ENV"
+      - name: Run unit tests
+        run: >-
+          xcodebuild -project Utter.xcodeproj -scheme Utter -configuration Debug
+          -destination 'platform=macOS,arch=arm64'
+          -derivedDataPath "$HOME/Library/Caches/utter-build"
+          CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= test
       - name: Build Release with ad-hoc signing
         run: >-
           xcodebuild -project Utter.xcodeproj -scheme Utter -configuration Release
           -destination 'platform=macOS,arch=arm64'
           -derivedDataPath "$HOME/Library/Caches/utter-build"
           CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= build
-      - name: Verify signature and package DMG
+      - name: Verify signature, entitlements, and package DMG
         run: |
           app="$HOME/Library/Caches/utter-build/Build/Products/Release/Utter.app"
           xattr -cr "$app"
@@ -46,6 +78,14 @@ jobs:
           codesign -d --verbose=4 "$app" 2>&1 | tee "$RUNNER_TEMP/utter-signature.txt"
           grep -q 'Signature=adhoc' "$RUNNER_TEMP/utter-signature.txt"
           grep -q 'flags=.*runtime' "$RUNNER_TEMP/utter-signature.txt"
+          entitlements_raw=$(codesign -d --entitlements - "$app" 2>&1)
+          grep -q 'com\.apple\.security\.device\.audio-input' <<< "$entitlements_raw"
+          if grep -q 'get-task-allow' <<< "$entitlements_raw"; then
+            echo "::error::Release Utter.app must not contain get-task-allow."
+            exit 1
+          fi
+          entitlements_xml=$(codesign -d --entitlements - --xml "$app" 2>/dev/null)
+          [[ "$(printf '%s\n' "$entitlements_xml" | /usr/libexec/PlistBuddy -c 'Print :com.apple.security.device.audio-input' /dev/stdin 2>/dev/null)" == true ]]
           scripts/make-dmg.sh "$app" "$RELEASE_VERSION"
           scripts/test-dmg.sh "dist/Utter-$RELEASE_VERSION.dmg"
       - name: Publish GitHub Release
@@ -67,6 +107,8 @@ jobs:
           ```sh
           tccutil reset Accessibility com.rajashekar.utter
           tccutil reset ListenEvent com.rajashekar.utter
+          defaults delete com.rajashekar.utter permissions.accessibilityRequested 2>/dev/null || true
+          defaults delete com.rajashekar.utter permissions.inputMonitoringRequested 2>/dev/null || true
           ```
 
           Reopen Utter and grant Accessibility + Input Monitoring again. Ad-hoc signatures change between builds; these permissions may not survive an update.
