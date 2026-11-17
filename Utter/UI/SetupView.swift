@@ -48,6 +48,7 @@ struct SetupView: View {
                 Spacer()
                 if flow.step == .tryIt {
                     Button(flow.didDictate && !trialText.isEmpty ? "Finish Setup" : "Finish for Now") {
+                        if model.pipeline.hasCancelableWork { model.pipeline.cancel() }
                         flow.complete()
                         close()
                     }
@@ -85,7 +86,10 @@ struct SetupView: View {
             }
         }
         .padding(28).frame(width: 580, height: 640)
-        .onChange(of: flow.step, initial: true) { _, step in
+        .onChange(of: flow.step, initial: true) { oldStep, step in
+            if oldStep == .tryIt, step != .tryIt, model.pipeline.hasCancelableWork {
+                model.pipeline.cancel()
+            }
             trialFocused = step == .tryIt
             if step == .tryIt {
                 trialText = ""

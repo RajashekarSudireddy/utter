@@ -156,6 +156,7 @@ struct DictationCompleted: Equatable, Sendable {
             try recorder.start()
             generation = UUID(); committedGeneration = nil; context = app; state = .recording
             transcription.prewarm()
+            if cleanupEnabled() { cleanup.prewarm() }
             limit = Task { [weak self, maxDuration] in
                 do { try await Task.sleep(for: maxDuration) } catch { return }
                 self?.stop()

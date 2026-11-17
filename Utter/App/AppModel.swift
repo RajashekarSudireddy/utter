@@ -143,8 +143,13 @@ import SwiftUI
                 TonePreset.resolve(bundleID: context.bundleID, overrides: resolvedSettings.cleanup.toneOverrides)
             }
         ) {
-            guard let app = NSWorkspace.shared.frontmostApplication,
-                  (app.bundleIdentifier != Bundle.main.bundleIdentifier || (onboardingState.step == .tryIt && NSApp.keyWindow?.title == "Utter Setup")) else { return nil }
+            guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
+            if app.bundleIdentifier == Bundle.main.bundleIdentifier {
+                guard onboardingState.step == .tryIt,
+                      let window = NSApp.keyWindow,
+                      window.title == "Utter Setup",
+                      window.firstResponder is NSText else { return nil }
+            }
             return .init(bundleID: app.bundleIdentifier, appName: app.localizedName ?? "App", processID: app.processIdentifier)
         }
         pipeline.onCompleted = { [weak self] completed in

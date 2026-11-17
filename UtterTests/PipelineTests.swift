@@ -36,8 +36,10 @@ import SwiftData
     var context: DictationContext?
     var error: Error?
     var output = "cleaned transcript"
+    var prewarms = 0
     var suspended = false
     var continuation: CheckedContinuation<String, any Error>?
+    func prewarm() { prewarms += 1 }
     func clean(_ rawText: String, context: DictationContext) async throws -> String {
         self.context = context
         if let error { throw error }
@@ -88,6 +90,7 @@ import SwiftData
         pipeline.start()
         #expect(recorder.starts == 1)
         #expect(stt.prewarms == 1)
+        #expect(cleanup.prewarms == 1)
         currentApp = .init(bundleID: "other.app", appName: "Other", processID: 99)
         pipeline.stop()
         pipeline.stop()
@@ -123,6 +126,8 @@ import SwiftData
         }
         pipeline.start(hints: store.hints); pipeline.stop()
         await settle { !store.records.isEmpty }
+        #expect(stt.hints == ["Final"])
+        #expect(cleanup.context?.hints == ["Final"])
         #expect(inserter.texts == ["Final transcript"])
         #expect(pipeline.lastTranscript == "Final transcript")
         let reloaded = PersonalDataStore(container: container, settings: settings)
@@ -393,6 +398,7 @@ import SwiftData
         pipeline.onCompleted = { completion = $0 }
         pipeline.start(); pipeline.stop()
         await settle { completion != nil }
+        #expect(cleanup.prewarms == 0)
         #expect(cleanup.context == nil)
         #expect(completion?.cleanupStatus == .disabled)
         #expect(completion?.latency?.cleanup == 0)
