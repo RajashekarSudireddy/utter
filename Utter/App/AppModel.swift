@@ -1,63 +1,176 @@
 import AppKit
 import Observation
 import os
+import SwiftData
 import SwiftUI
 
 @MainActor @Observable final class AppModel {
-    let settings = AppSettings()
+    nonisolated static var isRunningTests: Bool {
+        NSClassFromString("XCTestCase") != nil
+            || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    }
+
+    let settings: AppSettings
     let onboarding: OnboardingState
-    let permissions = PermissionManager()
-    let apiKeyStore = APIKeyStore()
+    let permissions: PermissionManager
+    let apiKeyStore: APIKeyStore
     let hotkey = HotkeyMonitor()
     let overlay = RecordingOverlay()
     let recorder = AudioRecorder()
     let appleSpeech = AppleSpeechTranscriptionEngine()
     let speechAssets: SpeechAssetSettings
     let transcription: SelectedTranscriptionEngine
-    let personalData = PersonalDataStore()
+    let personalData: PersonalDataStore
     let pipeline: DictationPipeline
-    let windowPolicy = WindowActivationCoordinator()
+    let windowPolicy: WindowActivationCoordinator
     private let setupPresenter: any SetupWindowPresenting
+    private let ephemeralDefaultsSuite: (defaults: UserDefaults, name: String)?
+    private let ephemeralSupportDirectory: URL?
     private var activeObserver: NSObjectProtocol?
     private var aboutWindow: NSWindow?
     private var aboutCloseObserver: NSObjectProtocol?
 
-    init(setupPresenter: (any SetupWindowPresenting)? = nil, initialOnboarding: OnboardingState? = nil) {
-        self.onboarding = initialOnboarding ?? OnboardingState()
-        self.setupPresenter = setupPresenter ?? SetupWindowPresenter(policy: windowPolicy)
+    init(
+        defaults: UserDefaults? = nil,
+        applicationSupportDirectory: URL? = nil,
+        settings: AppSettings? = nil,
+        initialOnboarding: OnboardingState? = nil,
+        permissions: PermissionManager? = nil,
+        apiKeyStore: APIKeyStore? = nil,
+        personalData: PersonalDataStore? = nil,
+        windowPolicy: WindowActivationCoordinator? = nil,
+        setupPresenter: (any SetupWindowPresenting)? = nil,
+        startHotkeyTap: (() -> Bool)? = nil,
+        isTesting: Bool = AppModel.isRunningTests
+    ) {
+        let resolvedDefaults: UserDefaults
+        if let defaults {
+            resolvedDefaults = defaults
+            ephemeralDefaultsSuite = nil
+        } else if isTesting {
+            let suiteName = "com.rajashekar.utter.tests.\(UUID().uuidString)"
+            let suite = UserDefaults(suiteName: suiteName) ?? UserDefaults()
+            resolvedDefaults = suite
+            ephemeralDefaultsSuite = (suite, suiteName)
+        } else {
+            resolvedDefaults = .standard
+            ephemeralDefaultsSuite = nil
+        }
+
+        let resolvedSupportDirectory: URL
+        if let applicationSupportDirectory {
+            resolvedSupportDirectory = applicationSupportDirectory
+            ephemeralSupportDirectory = nil
+        } else if isTesting {
+            let tempDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("utter-test-support-\(UUID().uuidString)", isDirectory: true)
+            resolvedSupportDirectory = tempDir
+            ephemeralSupportDirectory = tempDir
+        } else {
+            resolvedSupportDirectory = .applicationSupportDirectory
+            ephemeralSupportDirectory = nil
+        }
+
+        let resolvedSettings = settings ?? AppSettings(
+            defaults: resolvedDefaults,
+            applicationSupportDirectory: resolvedSupportDirectory
+        )
+        self.settings = resolvedSettings
+        self.onboarding = initialOnboarding ?? OnboardingState(defaults: resolvedDefaults)
+        self.permissions = permissions ?? PermissionManager(defaults: resolvedDefaults)
+        self.apiKeyStore = apiKeyStore ?? APIKeyStore(
+            storage: FileAPIKeyStorage(applicationSupportDirectory: resolvedSupportDirectory)
+        )
+
+        if let personalData {
+            self.personalData = personalData
+        } else if isTesting {
+            let container = try? ModelContainer(
+                for: DictionaryEntry.self,
+                DictationRecord.self,
+                configurations: ModelConfiguration(isStoredInMemoryOnly: true)
+            )
+            self.personalData = PersonalDataStore(
+                container: container,
+                settings: HistorySettings(defaults: resolvedDefaults)
+            )
+        } else if applicationSupportDirectory != nil || defaults != nil {
+            let container = try? ModelContainer(
+                for: DictionaryEntry.self,
+                DictationRecord.self,
+                configurations: PersonalDataStore.persistentConfiguration(
+                    applicationSupportDirectory: resolvedSupportDirectory
+                )
+            )
+            self.personalData = PersonalDataStore(
+                container: container,
+                settings: HistorySettings(defaults: resolvedDefaults)
+            )
+        } else {
+            self.personalData = PersonalDataStore()
+        }
+
+        let resolvedWindowPolicy = windowPolicy ?? WindowActivationCoordinator(
+            policy: isTesting ? NoOpActivationPolicy() : nil
+        )
+        self.windowPolicy = resolvedWindowPolicy
+        self.setupPresenter = setupPresenter ?? (
+            isTesting ? NoOpSetupWindowPresenter() : SetupWindowPresenter(policy: resolvedWindowPolicy)
+        )
+
         let session = URLSession.shared
         speechAssets = SpeechAssetSettings(provider: appleSpeech)
-        transcription = SelectedTranscriptionEngine(settings: settings, apple: appleSpeech,
-            cloud: ChunkedCloudTranscriptionEngine(settings: settings,
-                transport: OpenRouterTranscriptionEngine(settings: settings, apiKeyStore: apiKeyStore, session: session)),
-            hasCloudKey: { [apiKeyStore] in try !apiKeyStore.read().isEmpty })
-        pipeline = DictationPipeline(recorder: recorder,
-                                     transcription: transcription,
-                                     cleanup: SelectedCleanupEngine(settings: settings.cleanup, apiKeyStore: apiKeyStore, session: session), inserter: TextInserter(),
-                                     postprocess: { [personalData] in personalData.replace($0) },
-                                     cleanupEnabled: { [settings] in settings.cleanup.engine != .off }) { [onboarding] in
+        let keyStore = self.apiKeyStore
+        transcription = SelectedTranscriptionEngine(
+            settings: resolvedSettings,
+            apple: appleSpeech,
+            cloud: ChunkedCloudTranscriptionEngine(
+                settings: resolvedSettings,
+                transport: OpenRouterTranscriptionEngine(settings: resolvedSettings, apiKeyStore: keyStore, session: session)
+            ),
+            hasCloudKey: { try !keyStore.read().isEmpty }
+        )
+        let store = self.personalData
+        let onboardingState = self.onboarding
+        pipeline = DictationPipeline(
+            recorder: recorder,
+            transcription: transcription,
+            cleanup: SelectedCleanupEngine(settings: resolvedSettings.cleanup, apiKeyStore: keyStore, session: session),
+            inserter: TextInserter(),
+            postprocess: { store.replace($0) },
+            cleanupEnabled: { resolvedSettings.cleanup.engine != .off },
+            tonePreset: { context in
+                TonePreset.resolve(bundleID: context.bundleID, overrides: resolvedSettings.cleanup.toneOverrides)
+            }
+        ) {
             guard let app = NSWorkspace.shared.frontmostApplication,
-                  (app.bundleIdentifier != Bundle.main.bundleIdentifier || (onboarding.step == .tryIt && NSApp.keyWindow?.title == "Utter Setup")) else { return nil }
+                  (app.bundleIdentifier != Bundle.main.bundleIdentifier || (onboardingState.step == .tryIt && NSApp.keyWindow?.title == "Utter Setup")) else { return nil }
             return .init(bundleID: app.bundleIdentifier, appName: app.localizedName ?? "App", processID: app.processIdentifier)
         }
         pipeline.onCompleted = { [weak self] completed in
             guard let self else { return }
             if completed.app.bundleID == Bundle.main.bundleIdentifier, onboarding.step == .tryIt { onboarding.didDictate = true }
-            if let notice = settings.cleanup.takeMissingKeyNotice(for: completed.cleanupStatus) {
+            if let notice = self.settings.cleanup.takeMissingKeyNotice(for: completed.cleanupStatus) {
                 overlay.showNotice(notice, duration: .seconds(6))
             }
-            do { try personalData.record(completed) } catch { personalData.errorMessage = error.localizedDescription }
+            do { try self.personalData.record(completed) } catch { self.personalData.errorMessage = error.localizedDescription }
         }
-        hotkey.preset = settings.hotkey
+        hotkey.preset = resolvedSettings.hotkey
+        hotkey.canStart = { [weak self] in self?.pipeline.canStart ?? true }
+        hotkey.canCancel = { [weak self] in self?.pipeline.hasCancelableWork ?? false }
+        hotkey.isRecordingState = { [weak self] in self?.pipeline.state == .recording }
         hotkey.onAction = { [weak self] action in
             guard let self else { return }
             switch action {
             case .start:
-                if permissions.ready {
-                    pipeline.start(hints: personalData.hints)
-                    overlay.model.locked = hotkey.isLocked
+                guard pipeline.canStart else { hotkey.reset(); return }
+                if self.permissions.ready {
+                    pipeline.start(hints: self.personalData.hints)
+                    if pipeline.state == .recording { overlay.model.locked = hotkey.isLocked }
+                } else {
+                    hotkey.reset()
+                    showSetup(at: .permissions)
                 }
-                else { hotkey.reset(); showSetup(at: .permissions) }
             case .stop: pipeline.stop()
             case .cancel: pipeline.cancel()
             }
@@ -71,21 +184,23 @@ import SwiftUI
         transcription.onNotice = { [weak self] in self?.overlay.model.transcriptionNotice = $0 }
         overlay.model.dismiss = { [weak self] in self?.pipeline.dismissError() }
         recorder.onLevel = { [weak self] in self?.overlay.model.level = $0 }
-        permissions.onMicrophoneRequestCompleted = { [weak self] in self?.setupPresenter.restoreAfterPermission() }
+        recorder.onInterruption = { [weak self] in self?.pipeline.handleRecorderInterruption() }
+        self.permissions.onMicrophoneRequestCompleted = { [weak self] in self?.setupPresenter.restoreAfterPermission() }
         activeObserver = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.permissions.refresh()
                 self?.setupPresenter.restoreIfNeeded()
             }
         }
-        permissions.onRefresh = { [weak self] in
+        let activateHotkey = startHotkeyTap ?? (isTesting ? { false } : { [hotkey] in hotkey.start() })
+        self.permissions.onRefresh = { [weak self] in
             guard let self else { return false }
-            guard permissions.inputMonitoring else {
+            guard self.permissions.inputMonitoring else {
                 hotkey.stop()
                 if pipeline.state == .recording { pipeline.cancel() }
                 return false
             }
-            return hotkey.start()
+            return activateHotkey()
         }
     }
     func start() {
@@ -121,13 +236,25 @@ import SwiftUI
     }
     func quit() { NSApp.terminate(nil) }
     func shutdown() async {
-        if let activeObserver { NotificationCenter.default.removeObserver(activeObserver) }
-        if let aboutCloseObserver { NotificationCenter.default.removeObserver(aboutCloseObserver) }
+        if let activeObserver {
+            NotificationCenter.default.removeObserver(activeObserver)
+            self.activeObserver = nil
+        }
+        if let aboutCloseObserver {
+            NotificationCenter.default.removeObserver(aboutCloseObserver)
+            self.aboutCloseObserver = nil
+        }
         permissions.onMicrophoneRequestCompleted = nil
         permissions.onRefresh = nil
         permissions.stop()
         hotkey.stop()
         await pipeline.shutdown()
+        if let ephemeralDefaultsSuite {
+            ephemeralDefaultsSuite.defaults.removePersistentDomain(forName: ephemeralDefaultsSuite.name)
+        }
+        if let ephemeralSupportDirectory {
+            try? FileManager.default.removeItem(at: ephemeralSupportDirectory)
+        }
     }
 }
 
@@ -137,13 +264,19 @@ import SwiftUI
     func restoreAfterPermission()
 }
 
+@MainActor final class NoOpSetupWindowPresenter: SetupWindowPresenting {
+    func show(model: AppModel) {}
+    func restoreIfNeeded() {}
+    func restoreAfterPermission() {}
+}
+
 @MainActor final class SetupWindowPresenter: NSObject, SetupWindowPresenting, NSWindowDelegate {
     private let logger = Logger(subsystem: "com.rajashekar.utter", category: "setup")
     private let focus: any SetupWindowFocus
     private let policy: WindowActivationCoordinator
     private var window: NSWindow?
     private var isOpen = false
-    private var deactivateObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var deactivateObserver: NSObjectProtocol?
 
     init(policy: WindowActivationCoordinator, focus: (any SetupWindowFocus)? = nil) {
         self.policy = policy
@@ -169,8 +302,7 @@ import SwiftUI
         isOpen = true
         policy.open("setup")
         logger.notice("Showing Setup")
-        NSApp.activate()
-        window?.makeKeyAndOrderFront(nil)
+        if let window { focus.activateAndPresent(window) }
         logger.notice("Setup presented; visible: \(self.window?.isVisible ?? false), active: \(self.focus.isActive)")
     }
     func restoreIfNeeded() {
@@ -201,14 +333,27 @@ import SwiftUI
 @MainActor protocol SetupWindowFocus {
     var isActive: Bool { get }
     func hasOtherVisibleWindow(than window: NSWindow) -> Bool
+    func activateAndPresent(_ window: NSWindow)
     func recover(_ window: NSWindow)
     func orderFrontRegardless(_ window: NSWindow)
+}
+
+extension SetupWindowFocus {
+    func activateAndPresent(_ window: NSWindow) {
+        guard !AppModel.isRunningTests else { return }
+        NSApp.activate()
+        window.makeKeyAndOrderFront(nil)
+    }
 }
 
 @MainActor private struct AppKitSetupWindowFocus: SetupWindowFocus {
     var isActive: Bool { NSApp.isActive }
     func hasOtherVisibleWindow(than window: NSWindow) -> Bool {
         NSApp.windows.contains { $0 !== window && $0.isVisible && $0.canBecomeKey }
+    }
+    func activateAndPresent(_ window: NSWindow) {
+        NSApp.activate()
+        window.makeKeyAndOrderFront(nil)
     }
     func recover(_ window: NSWindow) { window.makeKeyAndOrderFront(nil) }
     func orderFrontRegardless(_ window: NSWindow) { window.orderFrontRegardless() }
@@ -220,6 +365,10 @@ import SwiftUI
 
 @MainActor private struct AppKitActivationPolicy: ActivationPolicySetting {
     func setRegular(_ regular: Bool) { NSApp.setActivationPolicy(regular ? .regular : .accessory) }
+}
+
+@MainActor private struct NoOpActivationPolicy: ActivationPolicySetting {
+    func setRegular(_ regular: Bool) {}
 }
 
 @MainActor final class WindowActivationCoordinator {

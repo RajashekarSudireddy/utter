@@ -9,6 +9,7 @@ import Observation
     private(set) var tapAvailable = false
     private(set) var accessibilityRequested: Bool
     private(set) var inputMonitoringRequested: Bool
+    private(set) var isRelaunching = false
     var onRefresh: (() -> Bool)?
     var onMicrophoneRequestCompleted: (() -> Void)?
     private let system: any PermissionSystem
@@ -23,11 +24,14 @@ import Observation
     }
     var ready: Bool { microphone && accessibility && inputMonitoring && tapAvailable }
     var needsRelaunch: Bool { inputMonitoring && !tapAvailable }
+    var hasActiveTimer: Bool { timer?.isValid == true }
 
     func start() {
+        timer?.invalidate()
         refresh()
-        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refresh() }
+        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] scheduled in
+            guard let self else { scheduled.invalidate(); return }
+            MainActor.assumeIsolated { self.refresh() }
         }
     }
     func stop() { timer?.invalidate(); timer = nil }
@@ -59,7 +63,18 @@ import Observation
             system.open(url)
         }
     }
-    func relaunch(setupStep: OnboardingState.Step) { system.relaunch(setupStep: setupStep) }
+    func relaunch(setupStep: OnboardingState.Step) {
+        guard !isRelaunching else { return }
+        isRelaunching = true
+        OnboardingState.saveRelaunchStep(setupStep, defaults: defaults)
+        system.relaunch(setupStep: setupStep) { [weak self] succeeded in
+            guard let self else { return }
+            if !succeeded {
+                OnboardingState.clearRelaunchStep(defaults: self.defaults)
+                self.isRelaunching = false
+            }
+        }
+    }
 }
 
 @MainActor protocol PermissionSystem {
@@ -69,26 +84,46 @@ import Observation
     func requestInputMonitoring()
     func open(_ url: URL)
     func relaunch(setupStep: OnboardingState.Step)
+    func relaunch(setupStep: OnboardingState.Step, completion: @escaping @MainActor (Bool) -> Void)
+}
+
+extension PermissionSystem {
+    func relaunch(setupStep: OnboardingState.Step, completion: @escaping @MainActor (Bool) -> Void) {
+        relaunch(setupStep: setupStep)
+        completion(true)
+    }
 }
 
 @MainActor private struct AppKitPermissionSystem: PermissionSystem {
     func accessibilityGranted() -> Bool { AXIsProcessTrusted() }
     func inputMonitoringGranted() -> Bool { CGPreflightListenEventAccess() }
     func requestAccessibility() {
-        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
-        _ = AXIsProcessTrustedWithOptions(options as CFDictionary)
+        let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
+        _ = AXIsProcessTrustedWithOptions(options)
     }
     func requestInputMonitoring() { _ = CGRequestListenEventAccess() }
     func open(_ url: URL) { NSWorkspace.shared.open(url) }
     func relaunch(setupStep: OnboardingState.Step) {
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.createsNewApplicationInstance = true
-        OnboardingState.saveRelaunchStep(setupStep)
-        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { app, _ in
-            DispatchQueue.main.async {
-                guard app != nil else { OnboardingState.clearRelaunchStep(); return }
-                NSApp.terminate(nil)
+        relaunch(setupStep: setupStep) { _ in }
+    }
+    func relaunch(setupStep: OnboardingState.Step, completion: @escaping @MainActor (Bool) -> Void) {
+        Task { @MainActor in
+            await (NSApp.delegate as? UtterAppDelegate)?.model.shutdown()
+            let configuration = NSWorkspace.OpenConfiguration()
+            configuration.createsNewApplicationInstance = true
+            OnboardingState.saveRelaunchStep(setupStep)
+            let launchedApp = try? await NSWorkspace.shared.openApplication(
+                at: Bundle.main.bundleURL,
+                configuration: configuration
+            )
+            guard launchedApp != nil else {
+                OnboardingState.clearRelaunchStep()
+                (NSApp.delegate as? UtterAppDelegate)?.model.permissions.start()
+                completion(false)
+                return
             }
+            completion(true)
+            NSApp.terminate(nil)
         }
     }
 }

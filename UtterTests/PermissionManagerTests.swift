@@ -53,6 +53,38 @@ import Testing
         #expect(system.relaunchStep == .permissions)
     }
 
+    @Test func startInvalidatesExistingTimerAndRelaunchPreventsDuplicates() throws {
+        let name = "utter-permissions-relaunch-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let system = TestPermissionSystem()
+        system.deferRelaunchCompletion = true
+        let permissions = PermissionManager(system: system, defaults: defaults)
+
+        permissions.start()
+        #expect(permissions.hasActiveTimer)
+        permissions.start()
+        #expect(permissions.hasActiveTimer)
+        permissions.stop()
+        #expect(!permissions.hasActiveTimer)
+
+        // Rapid double-click on relaunch must only invoke system.relaunch once.
+        permissions.relaunch(setupStep: .permissions)
+        permissions.relaunch(setupStep: .permissions)
+        #expect(permissions.isRelaunching)
+        #expect(system.relaunchCount == 1)
+
+        // Failed launch resets isRelaunching and clears persisted relaunch step so user can retry.
+        system.relaunchCompletion?(false)
+        #expect(!permissions.isRelaunching)
+        #expect(OnboardingState(defaults: defaults).consumeRelaunchStep() == nil)
+
+        permissions.relaunch(setupStep: .tryIt)
+        #expect(system.relaunchCount == 2)
+        #expect(system.relaunchStep == .tryIt)
+        system.relaunchCompletion?(true)
+        #expect(permissions.isRelaunching)
+    }
 }
 
 @MainActor private final class TestPermissionSystem: PermissionSystem {
@@ -62,10 +94,25 @@ import Testing
     var accessibilityRequests = 0
     var urls: [URL] = []
     var relaunchStep: OnboardingState.Step?
+    var relaunchCount = 0
+    var deferRelaunchCompletion = false
+    var relaunchCompletion: (@MainActor (Bool) -> Void)?
     func accessibilityGranted() -> Bool { accessibilityIsGranted }
     func inputMonitoringGranted() -> Bool { inputGranted }
     func requestAccessibility() { accessibilityRequests += 1 }
     func requestInputMonitoring() { inputRequests += 1 }
     func open(_ url: URL) { urls.append(url) }
-    func relaunch(setupStep: OnboardingState.Step) { relaunchStep = setupStep }
+    func relaunch(setupStep: OnboardingState.Step) {
+        relaunchStep = setupStep
+        relaunchCount += 1
+    }
+    func relaunch(setupStep: OnboardingState.Step, completion: @escaping @MainActor (Bool) -> Void) {
+        relaunchStep = setupStep
+        relaunchCount += 1
+        if deferRelaunchCompletion {
+            relaunchCompletion = completion
+        } else {
+            completion(true)
+        }
+    }
 }

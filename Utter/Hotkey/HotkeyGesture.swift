@@ -1,6 +1,6 @@
 import Foundation
 
-enum HotkeyPreset: String, CaseIterable, Identifiable {
+enum HotkeyPreset: String, CaseIterable, Identifiable, Sendable {
     case rightOption, rightCommand, fn, controlOption
     var id: String { rawValue }
     var title: String {
@@ -14,9 +14,9 @@ enum HotkeyPreset: String, CaseIterable, Identifiable {
 }
 
 /// A clock-driven reducer: a single short tap never starts the microphone.
-struct HotkeyGesture {
-    enum Action: Equatable { case start, stop, cancel }
-    enum Input { case down, up, tick, escape }
+struct HotkeyGesture: Sendable {
+    enum Action: Equatable, Sendable { case start, stop, cancel }
+    enum Input: Sendable { case down, up, tick, escape, chord }
     private(set) var isRecording = false
     private(set) var isLocked = false
     private var pressedAt: TimeInterval?
@@ -25,12 +25,27 @@ struct HotkeyGesture {
     let holdDelay: TimeInterval = 0.15
     let doubleTapDelay: TimeInterval = 0.35
 
+    func remainingHoldDelay(at time: TimeInterval) -> TimeInterval? {
+        guard let pressedAt, !consumedPress, !isRecording else { return nil }
+        return holdDelay - (time - pressedAt)
+    }
+
     mutating func handle(_ input: Input, at time: TimeInterval) -> [Action] {
         switch input {
         case .escape:
             let active = isRecording
             self = HotkeyGesture()
             return active ? [.cancel] : []
+        case .chord:
+            guard !isLocked else { return [] }
+            if isRecording {
+                self = HotkeyGesture()
+                return [.cancel]
+            }
+            pressedAt = nil
+            lastTap = nil
+            consumedPress = false
+            return []
         case .down:
             guard pressedAt == nil else { return [] }
             pressedAt = time

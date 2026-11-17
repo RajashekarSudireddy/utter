@@ -17,7 +17,11 @@ import SwiftUI
             }
             if model.pipeline.state != .idle { Button("Cancel Dictation") { model.pipeline.cancel() } }
             Divider()
-            Button("History…") { openWindow(id: "history"); NSApp.activate() }
+            Button("History…") {
+                model.windowPolicy.open("history")
+                openWindow(id: "history")
+                NSApp.activate()
+            }
             SettingsLink { Text("Settings…") }.keyboardShortcut(",")
             Button("Setup…") { model.showSetup() }
             Divider()
@@ -33,7 +37,10 @@ import SwiftUI
         Settings {
             SettingsView(settings: model.settings, apiKeyStore: model.apiKeyStore, speechAssets: model.speechAssets, onHotkeyChange: model.hotkeyChanged)
                 .environment(model.personalData)
-                .onAppear { model.windowPolicy.open("settings") }
+                .onAppear {
+                    model.windowPolicy.open("settings")
+                    NSApp.activate()
+                }
                 .onDisappear { model.windowPolicy.close("settings") }
         }
     }
@@ -44,17 +51,40 @@ import SwiftUI
     private var termination: Task<Void, Never>?
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Hosted unit tests load the app but must not start TCC/onboarding or global taps.
-        guard NSClassFromString("XCTestCase") == nil,
-              ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
+        guard !AppModel.isRunningTests else { return }
         model.start()
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if termination == nil {
-            termination = Task {
-                await model.shutdown()
-                sender.reply(toApplicationShouldTerminate: true)
-            }
+            let model = self.model
+            termination = Self.runBoundedShutdown(
+                timeout: .seconds(2),
+                shutdown: { await model.shutdown() },
+                reply: { sender.reply(toApplicationShouldTerminate: true) }
+            )
         }
         return .terminateLater
+    }
+
+    @discardableResult
+    static func runBoundedShutdown(
+        timeout: Duration = .seconds(2),
+        shutdown: @escaping @MainActor () async -> Void,
+        reply: @escaping @MainActor () -> Void
+    ) -> Task<Void, Never> {
+        Task { @MainActor in
+            var replied = false
+            let watchdog = Task { @MainActor in
+                do { try await Task.sleep(for: timeout) } catch { return }
+                guard !replied else { return }
+                replied = true
+                reply()
+            }
+            await shutdown()
+            watchdog.cancel()
+            guard !replied else { return }
+            replied = true
+            reply()
+        }
     }
 }

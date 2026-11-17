@@ -68,11 +68,14 @@ struct DictationCompleted: Equatable, Sendable {
     private let maxDuration: Duration
     private let now: () -> TimeInterval
     private let cleanupEnabled: () -> Bool
+    private let tonePreset: (DictationContext) -> TonePreset
     private static let latencyLogger = Logger(subsystem: "com.rajashekar.utter", category: "latency")
+    private static let cleanupLogger = Logger(subsystem: "com.rajashekar.utter", category: "cleanup")
     private var context: DictationContext?
     private var work: [UUID: Task<Void, Never>] = [:]
     private var limit: Task<Void, Never>?
     private var generation = UUID()
+    private var committedGeneration: UUID?
     private var isShuttingDown = false
 
     init(recorder: AudioRecording, transcription: TranscriptionEngine, cleanup: CleanupEngine,
@@ -80,28 +83,89 @@ struct DictationCompleted: Equatable, Sendable {
          removeFile: @escaping (URL) -> Void = { try? FileManager.default.removeItem(at: $0) },
          postprocess: @escaping (String) -> String = { $0 },
          cleanupEnabled: @escaping () -> Bool = { true },
+         tonePreset: @escaping (DictationContext) -> TonePreset = { TonePreset.resolve(bundleID: $0.bundleID) },
          now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
          frontmostApp: @escaping () -> DictationContext?) {
         self.recorder = recorder; self.transcription = transcription; self.cleanup = cleanup
         self.inserter = inserter; self.maxDuration = maxDuration
         self.removeFile = removeFile; self.frontmostApp = frontmostApp; self.postprocess = postprocess
-        self.now = now; self.cleanupEnabled = cleanupEnabled
+        self.now = now; self.cleanupEnabled = cleanupEnabled; self.tonePreset = tonePreset
+    }
+
+    var canStart: Bool {
+        !isShuttingDown && (state == .idle || isError)
+    }
+
+    var hasCancelableWork: Bool {
+        switch state {
+        case .recording, .transcribing, .cleaning:
+            return true
+        case .inserting:
+            return committedGeneration != generation
+        case .idle, .error:
+            return false
+        }
+    }
+
+    static func shouldSkipAsShortTranscript(_ raw: String, tone: TonePreset) -> Bool {
+        if tone == .code { return false }
+        let words = raw.split(whereSeparator: { $0.isWhitespace })
+        guard words.count <= 3 else { return false }
+        if raw.unicodeScalars.contains(where: Self.isCJKOrThaiScalar) {
+            let nonWhitespaceScalars = raw.unicodeScalars.reduce(into: 0) { count, scalar in
+                if !CharacterSet.whitespacesAndNewlines.contains(scalar) && !scalar.properties.isWhitespace {
+                    count += 1
+                }
+            }
+            return nonWhitespaceScalars <= 4
+        }
+        return true
+    }
+
+    private static func isCJKOrThaiScalar(_ scalar: UnicodeScalar) -> Bool {
+        switch scalar.value {
+        case 0x0E00...0x0E7F,   // Thai
+             0x1100...0x11FF,   // Hangul Jamo
+             0x3040...0x309F,   // Hiragana
+             0x30A0...0x30FF,   // Katakana
+             0x3100...0x312F,   // Bopomofo
+             0x3130...0x318F,   // Hangul Compatibility Jamo
+             0x31A0...0x31BF,   // Bopomofo Extended
+             0x31F0...0x31FF,   // Katakana Phonetic Extensions
+             0x3400...0x4DBF,   // CJK Extension A
+             0x4E00...0x9FFF,   // CJK Unified Ideographs
+             0xA960...0xA97F,   // Hangul Jamo Extended-A
+             0xAC00...0xD7AF,   // Hangul Syllables
+             0xD7B0...0xD7FF,   // Hangul Jamo Extended-B
+             0xF900...0xFAFF,   // CJK Compatibility Ideographs
+             0xFF66...0xFF9F,   // Halfwidth Katakana
+             0x20000...0x2FA1F, // CJK Extensions B–F, I & Supplement
+             0x30000...0x323AF: // CJK Extensions G–H
+            return true
+        default:
+            return false
+        }
     }
 
     func start(hints: [String] = []) {
-        guard !isShuttingDown, state == .idle || isError else { return }
+        guard canStart else { return }
         guard var app = frontmostApp() else { fail("Focus an app with a text field before dictating."); return }
         app.hints = hints
         do {
             recorder.onBuffer = transcription.beginRecording(hints: hints)
             try recorder.start()
-            generation = UUID(); context = app; state = .recording
+            generation = UUID(); committedGeneration = nil; context = app; state = .recording
             transcription.prewarm()
             limit = Task { [weak self, maxDuration] in
                 do { try await Task.sleep(for: maxDuration) } catch { return }
                 self?.stop()
             }
         } catch { recorder.cancel(); recorder.onBuffer = nil; transcription.cancelRecording(); fail(error.localizedDescription) }
+    }
+
+    func handleRecorderInterruption() {
+        guard state == .recording else { return }
+        stop()
     }
 
     func stop() {
@@ -113,12 +177,13 @@ struct DictationCompleted: Equatable, Sendable {
         catch { recorder.onBuffer = nil; transcription.cancelRecording(); fail(error.localizedDescription); return }
         state = .transcribing
         let token = generation
+        let removeFile = self.removeFile
         work[token] = Task { [weak self] in
-            guard let self else { return }
             defer {
-                self.removeFile(url)
-                self.work[token] = nil
+                removeFile(url)
+                self?.work[token] = nil
             }
+            guard let self else { return }
             do {
                 try Task.checkCancellation()
                 let raw = try await transcription.transcribe(audioURL: url, hints: context.hints)
@@ -130,7 +195,7 @@ struct DictationCompleted: Equatable, Sendable {
                 var cleaned = raw
                 var cleanupStatus: CleanupStatus = .ok
                 var cleanupDuration: TimeInterval = 0
-                let shortTranscript = raw.split(whereSeparator: { $0.isWhitespace }).count <= 3
+                let shortTranscript = Self.shouldSkipAsShortTranscript(raw, tone: tonePreset(context))
                 if shortTranscript || !cleanupEnabled() {
                     cleanupStatus = shortTranscript ? .shortTranscript : .disabled
                     cleaned = postprocess(raw)
@@ -151,8 +216,18 @@ struct DictationCompleted: Equatable, Sendable {
                         cleaned = result
                     } catch {
                         guard isCurrent(token) else { return }
-                        if error is MissingCleanupKeyError { cleanupStatus = .missingKey }
-                        else { cleanupStatus = error is CleanupTimeoutError || (error as? URLError)?.code == .timedOut ? .timedOut : .failed }
+                        if error is MissingCleanupKeyError {
+                            cleanupStatus = .missingKey
+                            Self.cleanupLogger.notice("Cleanup skipped because no OpenRouter API key is configured.")
+                        } else if error is CleanupTimeoutError || (error as? URLError)?.code == .timedOut {
+                            cleanupStatus = .timedOut
+                            Self.cleanupLogger.warning("Cleanup timed out: \(error.localizedDescription, privacy: .public)")
+                        } else {
+                            cleanupStatus = .failed
+                            Self.cleanupLogger.error("Cleanup failed: \(error.localizedDescription, privacy: .public)")
+                        }
+                        let fallback = postprocess(raw)
+                        cleaned = fallback.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? raw : fallback
                     }
                     cleanupDuration = now() - cleanupStartedAt
                 }
@@ -160,10 +235,15 @@ struct DictationCompleted: Equatable, Sendable {
                 lastTranscript = cleaned
                 state = .inserting
                 var pastedAt: TimeInterval?
-                try await inserter.insert(cleaned, into: context, onPaste: { pastedAt = self.now() })
-                guard isCurrent(token) else { return }
-                state = .idle
-                if let notice = cleanupStatus.fallbackNotice { onCleanupFallback?(notice) }
+                try await inserter.insert(cleaned, into: context, onPaste: {
+                    self.committedGeneration = token
+                    pastedAt = self.now()
+                })
+                let pasteCommitted = pastedAt != nil
+                guard pasteCommitted || isCurrent(token) else { return }
+                if generation == token { state = .idle }
+                guard !isShuttingDown else { return }
+                if state == .idle, let notice = cleanupStatus.fallbackNotice { onCleanupFallback?(notice) }
                 let latency = DictationLatency(stt: sttDuration, cleanup: cleanupDuration,
                                                total: (pastedAt ?? now()) - releasedAt)
                 Self.latencyLogger.info("\(latency.label, privacy: .public) · cleanup \(cleanupStatus.rawValue, privacy: .public)")
@@ -176,10 +256,13 @@ struct DictationCompleted: Equatable, Sendable {
     }
 
     func cancel() {
+        let wasIdleOrError = state == .idle || isError
         generation = UUID()
+        committedGeneration = nil
         limit?.cancel(); limit = nil
         for task in work.values { task.cancel() }
-        recorder.cancel(); recorder.onBuffer = nil; transcription.cancelRecording(); context = nil; state = .idle
+        recorder.cancel(); recorder.onBuffer = nil; transcription.cancelRecording(); context = nil
+        if !wasIdleOrError { state = .idle }
     }
     /// Normal termination must wait for audio deletion and any in-flight paste restoration.
     func shutdown() async {

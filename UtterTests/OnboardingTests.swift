@@ -32,7 +32,6 @@ import Testing
         #expect(state.step == .welcome)
     }
 
-
     @Test func progressResumesUntilCompleted() throws {
         let name = "utter-progress-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: name))
@@ -65,7 +64,7 @@ import Testing
         OnboardingState.saveRelaunchStep(.permissions, defaults: defaults)
         let restored = OnboardingState(defaults: try #require(UserDefaults(suiteName: name)))
         let presenter = TestSetupPresenter()
-        let model = AppModel(setupPresenter: presenter, initialOnboarding: restored)
+        let model = AppModel(initialOnboarding: restored, setupPresenter: presenter)
         model.presentInitialSetup(permissionsReady: true)
         #expect(presenter.shows == 1)
         #expect(restored.step == .permissions)
@@ -75,7 +74,7 @@ import Testing
         await model.shutdown()
     }
 
-    @Test func permissionRefreshDoesNotPresentOrReplaceSetup() {
+    @Test func permissionRefreshDoesNotPresentOrReplaceSetup() async {
         let presenter = TestSetupPresenter()
         let model = AppModel(setupPresenter: presenter)
         model.showSetup()
@@ -83,6 +82,7 @@ import Testing
         model.permissions.refresh()
         #expect(presenter.shows == 1)
         #expect(presenter.conditionalRestores == 0)
+        await model.shutdown()
     }
 
     @Test func activationUsesConditionalRecovery() async {
@@ -118,7 +118,7 @@ import Testing
         #expect(focus.recoveries == 1)
     }
 
-    @Test func permissionRecoveryDoesNotActivateInactiveApp() {
+    @Test func permissionRecoveryDoesNotActivateInactiveApp() async {
         let policy = WindowActivationCoordinator(policy: TestActivationPolicy())
         let focus = TestSetupWindowFocus()
         let presenter = SetupWindowPresenter(policy: policy, focus: focus)
@@ -130,6 +130,55 @@ import Testing
         #expect(focus.frontRegardless == 1)
         #expect(focus.recoveries == 0)
         NSApp.windows.first { $0.title == "Utter Setup" }?.close()
+        await model.shutdown()
+    }
+
+    @Test func defaultAppModelIsolatesUnderXCTestAndSkipsLiveEventTap() async throws {
+        #expect(AppModel.isRunningTests)
+        let system = IsolatedPermissionSystem()
+        let name = "utter-isolated-perms-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let permissions = PermissionManager(system: system, defaults: defaults)
+        let model = AppModel(permissions: permissions)
+
+        // Default test AppModel uses NoOpSetupWindowPresenter and does not install a live global event tap.
+        model.showSetup()
+        #expect(NSApp.windows.allSatisfy { !$0.isVisible || $0.title != "Utter Setup" })
+        model.permissions.refresh()
+        #expect(model.permissions.inputMonitoring)
+        #expect(!model.permissions.tapAvailable)
+
+        // In-memory PersonalDataStore works cleanly without touching real Application Support.
+        try model.personalData.addEntry(term: "utter", replacement: "Utter")
+        #expect(model.personalData.entries.count == 1)
+        await model.shutdown()
+    }
+
+    @Test func boundedShutdownRepliesOnceEvenWhenShutdownHangs() async {
+        var fastReplies = 0
+        let fast = UtterAppDelegate.runBoundedShutdown(
+            timeout: .seconds(2),
+            shutdown: {},
+            reply: { fastReplies += 1 }
+        )
+        await fast.value
+        #expect(fastReplies == 1)
+
+        var slowReplies = 0
+        var unblock: CheckedContinuation<Void, Never>?
+        let hung = UtterAppDelegate.runBoundedShutdown(
+            timeout: .milliseconds(25),
+            shutdown: { await withCheckedContinuation { unblock = $0 } },
+            reply: { slowReplies += 1 }
+        )
+        for _ in 0..<200 where slowReplies == 0 {
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+        #expect(slowReplies == 1)
+        unblock?.resume()
+        await hung.value
+        #expect(slowReplies == 1)
     }
 
     @Test func activationPolicyTracksAllOpenWindows() {
@@ -186,6 +235,15 @@ import Testing
     }
 }
 
+@MainActor private final class IsolatedPermissionSystem: PermissionSystem {
+    func accessibilityGranted() -> Bool { true }
+    func inputMonitoringGranted() -> Bool { true }
+    func requestAccessibility() {}
+    func requestInputMonitoring() {}
+    func open(_ url: URL) {}
+    func relaunch(setupStep: OnboardingState.Step) {}
+}
+
 @MainActor private final class TestSetupPresenter: SetupWindowPresenting {
     var shows = 0
     var conditionalRestores = 0
@@ -201,6 +259,7 @@ import Testing
     var recoveries = 0
     var frontRegardless = 0
     func hasOtherVisibleWindow(than window: NSWindow) -> Bool { hasOtherWindow }
+    func activateAndPresent(_ window: NSWindow) { window.orderOut(nil) }
     func recover(_ window: NSWindow) { recoveries += 1 }
     func orderFrontRegardless(_ window: NSWindow) { frontRegardless += 1 }
 }
