@@ -43,8 +43,8 @@ import Foundation
                 try Task.checkCancellation()
                 // Block new users across the release await; existing recordings keep their reservation.
                 releasing.insert(id)
+                defer { releasing.remove(id) }
                 let released = await inventory.release(candidate)
-                releasing.remove(id)
                 if released { count -= 1 }
             }
             guard count < inventory.maximumReservedLocales else {

@@ -3,7 +3,7 @@ import Testing
 @testable import Utter
 
 @MainActor struct CleanupDefaultsMigrationTests {
-    @Test(arguments: ["preferences", "appData"])
+    @Test(arguments: ["preferences", "cloudFallbackPreference", "appData"])
     func existingInstallationWithUnsavedCleanupKeepsOff(evidence: String) throws {
         let name = "utter-upgrade-defaults-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: name))
@@ -14,6 +14,8 @@ import Testing
         }
         if evidence == "preferences" {
             defaults.set("rightOption", forKey: "hotkey")
+        } else if evidence == "cloudFallbackPreference" {
+            defaults.set(true, forKey: "cloudFallbackEnabled")
         } else {
             // Even a user who changed no preferences has this directory from the old app.
             try FileManager.default.createDirectory(at: support.appendingPathComponent("com.rajashekar.utter"),

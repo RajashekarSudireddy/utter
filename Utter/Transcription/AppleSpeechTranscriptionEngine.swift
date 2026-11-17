@@ -1,8 +1,8 @@
-import AVFoundation
+@preconcurrency import AVFoundation
 import Speech
 import Observation
 
-enum AppleSpeechAvailability: Equatable {
+enum AppleSpeechAvailability: Equatable, Sendable {
     case ready(Locale), needsDownload(Locale), unavailable(String)
     var notice: String? {
         switch self {
@@ -13,7 +13,7 @@ enum AppleSpeechAvailability: Equatable {
     }
 }
 
-@MainActor protocol AppleSpeechProviding {
+@MainActor protocol AppleSpeechProviding: Sendable {
     func availability(language: String) async -> AppleSpeechAvailability
     func install(language: String, onProgress: (Progress) -> Void) async throws
     func transcribe(buffers: AsyncThrowingStream<AVAudioPCMBuffer, Error>, locale: Locale, hints: [String]) async throws -> String
@@ -22,11 +22,17 @@ enum AppleSpeechAvailability: Equatable {
 /// SpeechAnalyzer transcribers require microphone access, not SFSpeechRecognizer authorization.
 @MainActor final class AppleSpeechTranscriptionEngine: AppleSpeechProviding {
     private let reservations = SpeechLocaleReservations(inventory: SystemSpeechAssetInventory())
+
+    static func unsupportedLanguageMessage(for requested: Locale, displayLocale: Locale = .current) -> String {
+        let name = displayLocale.localizedString(forIdentifier: requested.identifier) ?? requested.identifier
+        return "Apple live speech does not support \(name)."
+    }
+
     func availability(language: String) async -> AppleSpeechAvailability {
         guard SpeechTranscriber.isAvailable else { return .unavailable("Apple live speech is unavailable on this Mac.") }
         let requested = language.isEmpty ? Locale.current : Locale(identifier: language)
         guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: requested) else {
-            return .unavailable("Apple live speech does not support \(requested.localizedString(forIdentifier: requested.identifier) ?? requested.identifier).")
+            return .unavailable(Self.unsupportedLanguageMessage(for: requested))
         }
         let module = makeTranscriber(locale)
         return await AssetInventory.status(forModules: [module]) == .installed ? .ready(locale) : .needsDownload(locale)
@@ -47,9 +53,12 @@ enum AppleSpeechAvailability: Equatable {
         try reservations.beginUsing(locale)
         defer { reservations.endUsing(locale) }
         let transcriber = makeTranscriber(locale)
+        guard await AssetInventory.status(forModules: [transcriber]) == .installed else {
+            throw UtterError.message("On-device speech assets are not installed. Download speech assets for your language in Setup or Settings, then try again.")
+        }
         let analyzer = SpeechAnalyzer(modules: [transcriber], options: .init(priority: .high, modelRetention: .processLifetime))
         // Apple documents contextualStrings for DictationTranscriber only; use cleanup/replacements for hints.
-        let input = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingOldest(256))
+        let input = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingOldest(1024))
         func submit(_ buffer: AVAudioPCMBuffer) throws {
             if case .dropped = input.continuation.yield(AnalyzerInput(buffer: buffer)) {
                 throw UtterError.message("Apple speech analysis could not keep up with the microphone.")
@@ -84,7 +93,10 @@ enum AppleSpeechAvailability: Equatable {
                 try Task.checkCancellation()
                 // Drain all submitted input before reading final text, including the last syllable.
                 try await analyzer.finalizeAndFinishThroughEndOfInput()
-                return try await results.value
+                try Task.checkCancellation()
+                let transcript = try await results.value
+                try Task.checkCancellation()
+                return transcript
             } catch {
                 input.continuation.finish()
                 await analyzer.cancelAndFinishNow()
@@ -99,7 +111,7 @@ enum AppleSpeechAvailability: Equatable {
 }
 
 private func makeTranscriber(_ locale: Locale) -> SpeechTranscriber {
-    SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [.volatileResults], attributeOptions: [])
+    SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [], attributeOptions: [])
 }
 
 @MainActor private struct SystemSpeechAssetInventory: SpeechAssetInventory {
@@ -155,17 +167,28 @@ final class SpeechAudioConverter {
     private var generation = UUID()
     init(provider: AppleSpeechProviding) { self.provider = provider }
     func refresh(language: String) async {
+        errorMessage = nil
+        await updateAvailability(language: language)
+    }
+    private func updateAvailability(language: String) async {
         let token = UUID(); generation = token
         let status = await provider.availability(language: language)
         guard generation == token, !Task.isCancelled else { return }
         availability = status
+        if case .ready = status { errorMessage = nil }
     }
     func download(language: String) async {
         guard !downloading else { return }
         downloading = true; errorMessage = nil
         defer { downloading = false; progress = nil }
+        var failure: String?
         do { try await provider.install(language: language) { progress = $0 } }
-        catch { errorMessage = error.localizedDescription }
-        await refresh(language: language)
+        catch { failure = error.localizedDescription }
+        await updateAvailability(language: language)
+        if case .ready = availability {
+            errorMessage = nil
+        } else if let failure {
+            errorMessage = failure
+        }
     }
 }

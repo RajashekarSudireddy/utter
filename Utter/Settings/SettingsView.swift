@@ -1,6 +1,37 @@
 import SwiftUI
 import ServiceManagement
 
+struct LaunchAtLoginGuard: Sendable {
+    private(set) var isReverting = false
+
+    mutating func handleChange(
+        enabled: Bool,
+        register: () throws -> Void,
+        unregister: () throws -> Void,
+        currentStatus: () -> SMAppService.Status
+    ) -> (revertedValue: Bool?, message: String?) {
+        if isReverting {
+            isReverting = false
+            return (nil, nil)
+        }
+        do {
+            if enabled { try register() }
+            else { try unregister() }
+            if currentStatus() == .requiresApproval {
+                return (nil, "Approve Utter in System Settings → General → Login Items & Extensions.")
+            }
+            return (nil, "")
+        } catch {
+            let actual = currentStatus() == .enabled
+            if actual != enabled {
+                isReverting = true
+                return (actual, error.localizedDescription)
+            }
+            return (nil, error.localizedDescription)
+        }
+    }
+}
+
 struct SettingsView: View {
     @Bindable var settings: AppSettings
     let apiKeyStore: APIKeyStore
@@ -11,6 +42,7 @@ struct SettingsView: View {
     @State private var models: [STTModel] = []
     @State private var loading = false
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
+    @State private var launchAtLoginGuard = LaunchAtLoginGuard()
 
     var body: some View {
         Form {
@@ -35,6 +67,9 @@ struct SettingsView: View {
                 }.disabled(speechAssets.downloading)
                 if settings.sttEngine == .onDevice {
                     SpeechAssetsView(assets: speechAssets, language: settings.sttLanguage)
+                    Toggle("Fall back to OpenRouter if on-device speech is unavailable", isOn: $settings.cloudFallbackEnabled)
+                    Text("Uploads audio to OpenRouter using your saved API key only when Apple speech is unavailable or fails. Silence stays on this Mac.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 Picker("Transcription model", selection: $settings.sttModel) {
                     Section("Recommended for dictation") {
@@ -76,31 +111,55 @@ struct SettingsView: View {
             Section("General") {
                 Toggle("Launch at login", isOn: $launchAtLogin)
                     .onChange(of: launchAtLogin) { _, enabled in
-                        do {
-                            if enabled { try SMAppService.mainApp.register() }
-                            else { try SMAppService.mainApp.unregister() }
-                            if SMAppService.mainApp.status == .requiresApproval {
-                                message = "Approve Utter in System Settings → General → Login Items & Extensions."
-                            }
-                        } catch { message = error.localizedDescription; launchAtLogin = SMAppService.mainApp.status == .enabled }
+                        let outcome = launchAtLoginGuard.handleChange(
+                            enabled: enabled,
+                            register: { try SMAppService.mainApp.register() },
+                            unregister: { try SMAppService.mainApp.unregister() },
+                            currentStatus: { SMAppService.mainApp.status }
+                        )
+                        if let updatedMessage = outcome.message {
+                            message = updatedMessage
+                        }
+                        if let reverted = outcome.revertedValue {
+                            launchAtLogin = reverted
+                        }
                     }
             }
             if !message.isEmpty { Text(message).font(.callout).textSelection(.enabled).accessibilityAddTraits(.updatesFrequently) }
         }
         .formStyle(.grouped).padding(12).frame(width: 550, height: 590)
         .onAppear { NSApp.activate() }
-        .task {
-            await loadModels()
+        .task(id: shouldLoadCloudModels) {
+            if shouldLoadCloudModels {
+                if models.isEmpty { await loadModels() }
+            } else if message.hasPrefix("Could not refresh models:") {
+                message = ""
+            }
         }
+    }
+    static func shouldLoadCloudModels(sttEngine: TranscriptionSelection, cloudFallbackEnabled: Bool) -> Bool {
+        sttEngine == .openRouter || cloudFallbackEnabled
+    }
+    static func isCancellation(_ error: any Error) -> Bool {
+        error is CancellationError || (error as? URLError)?.code == .cancelled
+    }
+    private var shouldLoadCloudModels: Bool {
+        Self.shouldLoadCloudModels(sttEngine: settings.sttEngine, cloudFallbackEnabled: settings.cloudFallbackEnabled)
     }
     private func loadModels() async {
         loading = true
         defer { loading = false }
-        do { models = try await catalog.models() }
-        catch { message = "Could not refresh models: \(error.localizedDescription) Your selected model is still available." }
+        do {
+            models = try await catalog.models()
+            if message.hasPrefix("Could not refresh models:") { message = "" }
+        } catch {
+            guard !Self.isCancellation(error), !Task.isCancelled else { return }
+            message = "Could not refresh models: \(error.localizedDescription) Your selected model is still available."
+        }
     }
     private var selectedModel: STTModel {
-        models.first(where: { $0.id == settings.sttModel }) ?? STTModel(id: settings.sttModel, name: settings.sttModel)
+        let trimmed = settings.sttModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        return models.first(where: { $0.id == trimmed }) ?? STTModel(id: trimmed, name: trimmed)
     }
     private func modelLabel(_ model: STTModel) -> String {
         catalog.isSlow(model) ? "\(model.name) — slow, not recommended for dictation" : model.name

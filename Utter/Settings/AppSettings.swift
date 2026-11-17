@@ -12,6 +12,7 @@ enum TranscriptionSelection: String, CaseIterable, Identifiable {
     let cleanup: CleanupSettings
     var sttModel: String { didSet { defaults.set(sttModel, forKey: "sttModel") } }
     var sttEngine: TranscriptionSelection { didSet { defaults.set(sttEngine.rawValue, forKey: "sttEngine") } }
+    var cloudFallbackEnabled: Bool { didSet { defaults.set(cloudFallbackEnabled, forKey: "cloudFallbackEnabled") } }
     var cloudLiveTranscription: Bool { didSet { defaults.set(cloudLiveTranscription, forKey: "cloudLiveTranscription") } }
     /// Empty means provider auto-detection; Apple uses the Mac's current locale.
     var sttLanguage: String { didSet { defaults.set(sttLanguage, forKey: "sttLanguage") } }
@@ -23,6 +24,7 @@ enum TranscriptionSelection: String, CaseIterable, Identifiable {
                                   applicationSupportDirectory: applicationSupportDirectory)
         sttModel = defaults.string(forKey: "sttModel") ?? "openai/gpt-4o-mini-transcribe"
         sttEngine = TranscriptionSelection(rawValue: defaults.string(forKey: "sttEngine") ?? "") ?? .onDevice
+        cloudFallbackEnabled = defaults.object(forKey: "cloudFallbackEnabled") as? Bool ?? false
         cloudLiveTranscription = defaults.object(forKey: "cloudLiveTranscription") as? Bool ?? true
         sttLanguage = defaults.string(forKey: "sttLanguage") ?? ""
         hotkey = HotkeyPreset(rawValue: defaults.string(forKey: "hotkey") ?? "") ?? .rightOption

@@ -22,6 +22,29 @@ struct ToneMappingTests {
     }
 }
 
+@MainActor private final class FakeOnDeviceModel: OnDeviceLanguageModelProviding {
+    var availability: SystemLanguageModel.Availability = .available
+    var supportedLocales: Set<String> = ["en", "en-us", "en_us"]
+    var prewarmLocales: [Locale] = []
+    var respondCalls = 0
+    var reply = "Cleaned text."
+
+    func supportsLocale(_ locale: Locale) -> Bool {
+        let id = locale.identifier.lowercased()
+        let lang = locale.language.languageCode?.identifier.lowercased() ?? id
+        return supportedLocales.contains(id) || supportedLocales.contains(lang)
+    }
+
+    func prewarm(locale: Locale) {
+        prewarmLocales.append(locale)
+    }
+
+    func respond(instructions: String, prompt: String, locale: Locale) async throws -> String {
+        respondCalls += 1
+        return reply
+    }
+}
+
 @MainActor struct CleanupSettingsTests {
     @Test func persistsAndResolvesOverrides() throws {
         let name = "utter-cleanup-tests-\(UUID())"
@@ -42,10 +65,68 @@ struct ToneMappingTests {
         #expect(AppSettings(defaults: defaults, onDeviceCleanupAvailable: false).cleanup.toneOverrides.isEmpty)
     }
 
-    @Test func availabilityReasons() {
-        #expect(AppleFoundationModelsCleanupEngine.unavailableReason(for: .available) == nil)
+    @Test func availabilityAndLocaleReasons() {
+        #expect(AppleFoundationModelsCleanupEngine.unavailableReason(for: .available, localeSupported: true) == nil)
+        #expect(AppleFoundationModelsCleanupEngine.unavailableReason(
+            for: .available,
+            localeSupported: false,
+            locale: Locale(identifier: "th")
+        )?.contains("does not support") == true)
         #expect(AppleFoundationModelsCleanupEngine.unavailableReason(for: .unavailable(.appleIntelligenceNotEnabled))?.contains("off") == true)
         #expect(AppleFoundationModelsCleanupEngine.unavailableReason(for: .unavailable(.deviceNotEligible))?.contains("does not support") == true)
         #expect(AppleFoundationModelsCleanupEngine.unavailableReason(for: .unavailable(.modelNotReady))?.contains("not ready") == true)
+    }
+
+    @Test func onDeviceCleanupChecksLocaleGuardsContextWindowAndPrewarms() async throws {
+        let name = "utter-ondevice-cleanup-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set("en", forKey: "sttLanguage")
+        let settings = CleanupSettings(defaults: defaults, onDeviceAvailable: true,
+                                       applicationSupportDirectory: .temporaryDirectory.appendingPathComponent(name))
+        settings.engine = .onDevice
+        let fake = FakeOnDeviceModel()
+        let selected = SelectedCleanupEngine(
+            settings: settings,
+            apiKeyStore: APIKeyStore(storage: FakeAPIKeyStorage()),
+            onDeviceProvider: fake
+        )
+        let timed = TimedCleanupEngine(engine: selected)
+        let context = DictationContext(bundleID: nil, appName: "Notes", processID: 1)
+
+        timed.prewarm()
+        #expect(fake.prewarmLocales.map(\.identifier) == ["en"])
+
+        fake.reply = "<UTTER_DATA_TRANSCRIPT>\nHello world.\n</UTTER_DATA_TRANSCRIPT>"
+        #expect(try await timed.clean("um hello world", context: context) == "Hello world.")
+        #expect(fake.respondCalls == 1)
+
+        // Transcripts > 8,000 characters fail fast instead of overflowing the 4,096-token context window.
+        let oversized = String(repeating: "a", count: AppleFoundationModelsCleanupEngine.maximumTranscriptCharacters + 1)
+        do {
+            _ = try await selected.onDevice.clean(oversized, context: context)
+            Issue.record("Expected context-length guard error")
+        } catch {
+            #expect(error.localizedDescription.contains("too long"))
+        }
+        #expect(fake.respondCalls == 1)
+
+        // Unsupported dictation language skips prewarm and throws an actionable locale error.
+        defaults.set("th", forKey: "sttLanguage")
+        timed.prewarm()
+        #expect(fake.prewarmLocales.count == 1)
+        do {
+            _ = try await selected.onDevice.clean("สวัสดีครับ", context: context)
+            Issue.record("Expected unsupported locale error")
+        } catch {
+            #expect(error.localizedDescription.contains("does not support"))
+        }
+        #expect(fake.respondCalls == 1)
+
+        // Off engine does not prewarm on-device session.
+        defaults.set("en", forKey: "sttLanguage")
+        settings.engine = .off
+        timed.prewarm()
+        #expect(fake.prewarmLocales.count == 1)
     }
 }
