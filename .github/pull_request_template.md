@@ -4,7 +4,7 @@ Describe the problem and resulting behavior. Link the relevant issue, if any.
 
 ## Verification
 
-- Build: `xcodegen && xcodebuild -scheme Utter build`
+- Build: `xcodegen && xcodebuild -scheme Utter -destination 'platform=macOS,arch=arm64' build`
 - Tests: `xcodebuild -scheme Utter -destination 'platform=macOS,arch=arm64' test`
 - Other checks performed:
 

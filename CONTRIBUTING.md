@@ -5,7 +5,7 @@ Bug reports, documentation improvements, and focused pull requests are welcome. 
 ## Prerequisites
 
 - Apple Silicon Mac running macOS 26+.
-- **Xcode 26 or later (with the macOS 26 SDK)**, with its command-line tools selected in Xcode → Settings → Locations. Tested on **Xcode 26.6 in CI** and **Xcode 27.1 locally**.
+- **Xcode 26 or later (with the macOS 26 SDK)**, with its command-line tools selected in Xcode → Settings → Locations. Tested on **Xcode 26+ in CI** and **Xcode 27 locally**.
 - [Homebrew](https://brew.sh/) and [XcodeGen](https://github.com/yonaskolb/XcodeGen):
 
 ```sh
@@ -19,7 +19,7 @@ An OpenRouter key is only needed to manually exercise cloud transcription/cleanu
 ```sh
 git clone https://github.com/RajashekarSudireddy/utter.git
 cd utter
-xcodegen && xcodebuild -scheme Utter build
+xcodegen && xcodebuild -scheme Utter -destination 'platform=macOS,arch=arm64' build
 xcodebuild -scheme Utter -destination 'platform=macOS,arch=arm64' test
 ```
 
@@ -55,7 +55,7 @@ Match the surrounding Swift style: four-space indentation, existing naming, smal
 - [ ] Explain the user-visible problem and resulting behavior; link a relevant issue.
 - [ ] Keep the diff focused and match the existing style/module boundaries.
 - [ ] Add or update meaningful tests for behavior changes.
-- [ ] Run `xcodegen && xcodebuild -scheme Utter build` and the test command above; report results and any limitations.
+- [ ] Run `xcodegen && xcodebuild -scheme Utter -destination 'platform=macOS,arch=arm64' build` and the test command above; report results and any limitations.
 - [ ] Update user docs/changelog if behavior, setup, permissions, or data handling changes.
 - [ ] Exclude keys, personal transcripts, signing settings, generated projects, and build output.
 - [ ] State what needs a human check. For relevant changes, test real microphone/final words, hold/double-tap/Esc, permission grants after an update, target-app focus/paste/clipboard restoration, Apple assets/offline fallback, cloud errors/cleanup, history retention, and relaunch persistence. Do not imply these are covered by mocked tests.
