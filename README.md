@@ -25,7 +25,7 @@ Hold a key, speak, and paste polished text into any Mac app.
 1. Download **`Utter-x.y.z.dmg`** from [Releases](https://github.com/RajashekarSudireddy/utter/releases).
 2. Open the DMG and drag **Utter** to **Applications**. Launch it from there.
 3. If macOS blocks the first open, go to **System Settings → Privacy & Security → Open Anyway**, then confirm **Open**. Utter is a free app distributed without an Apple Developer ID signature or notarization, so macOS cannot verify its developer. This approval is a one-time step for that installation; an update may prompt again.
-4. In Utter's setup checklist, grant **Microphone**, **Accessibility**, and **Input Monitoring** under **System Settings → Privacy & Security**. Quit and reopen Utter if requested.
+4. In **Settings…** (**Permissions**, opened automatically on first launch), grant **Microphone**, **Accessibility**, and **Input Monitoring** under **System Settings → Privacy & Security**. Quit and reopen Utter if requested.
 
 Utter lives in the menu bar; it has no Dock icon. See [Updating](#updating) for permission steps after replacing the app.
 
@@ -61,8 +61,7 @@ The menu bar shows the current status and offers:
 - **Copy: [last transcript]** — recover the latest prepared text, including after a failed paste.
 - **Cancel Dictation** — available while work is active.
 - **History…** — search, compare, copy, delete, or clear saved dictations.
-- **Settings…** — engines, models, language, hotkey, dictionary, app tones, history retention, and launch at login.
-- **Setup…** — reopen the setup assistant (permissions checklist, speech asset download, optional OpenRouter key, and test dictation).
+- **Settings…** (`⌘,`) — **Permissions** checklist, **Try Dictation** test box, speech asset downloads, engines, models, language, hotkey, OpenRouter key, dictionary, app tones, history retention, and launch at login (opens automatically on first launch or whenever required permissions are missing).
 - **About Utter** — inspect version and build details.
 - **Quit Utter** — cancel work and finish temporary-file deletion and clipboard restoration before exiting.
 
@@ -76,8 +75,8 @@ Utter uses free, unsigned DMG distribution with ad-hoc code signing. The signatu
 2. Download the new DMG from [Releases](https://github.com/RajashekarSudireddy/utter/releases) and replace **`/Applications/Utter.app`**. Open it and repeat **Open Anyway** if macOS asks.
 3. Open **System Settings → Privacy & Security → Accessibility**. Turn Utter's access off, then on.
 4. Do the same under **Privacy & Security → Input Monitoring**.
-5. If either toggle does not stick, select the stale **Utter** entry, click **−** to remove it, then **+** and select the new **`/Applications/Utter.app`** (or click **Request Again** in **Setup…**). Enable its toggle. Repeat for the other permission if needed.
-6. Quit and reopen Utter. Check **Setup…**, including Microphone if macOS requests it again.
+5. If either toggle does not stick, select the stale **Utter** entry, click **−** to remove it, then **+** and select the new **`/Applications/Utter.app`** (or click **Request Again** in **Settings…**). Enable its toggle. Repeat for the other permission if needed.
+6. Quit and reopen Utter. Check **Settings…**, including Microphone if macOS requests it again.
 
 ## Choosing models / speed
 
@@ -111,9 +110,9 @@ See [SECURITY.md](SECURITY.md) for the key-storage model and private vulnerabili
 
 ## Troubleshooting
 
-**The hotkey doesn't respond.** Check **System Settings → Privacy & Security → Input Monitoring**, enable Utter, then quit and reopen it. Check Microphone and the selected hotkey in Settings too. After an update, follow [Updating](#updating) or open **Setup…** and click **Request Again** if Utter is missing from Privacy & Security.
+**The hotkey doesn't respond.** Check **System Settings → Privacy & Security → Input Monitoring**, enable Utter, then quit and reopen it. Check Microphone and the selected hotkey in **Settings…** too. After an update, follow [Updating](#updating) or open **Settings…** and click **Request Again** if Utter is missing from Privacy & Security.
 
-**Text isn't pasted.** Enable **Accessibility** for the current Utter app and restart it. Keep the original app open and a text field focused. Use **Copy: [last transcript]** if an app rejects paste; after updates, remove and re-add the Accessibility entry (or use **Setup…**) as described above.
+**Text isn't pasted.** Enable **Accessibility** for the current Utter app and restart it. Keep the original app open and a text field focused. Use **Copy: [last transcript]** if an app rejects paste; after updates, remove and re-add the Accessibility entry (or use **Settings…**) as described above.
 
 **OpenRouter returns HTTP 401 or 402.** 401 means the key was rejected: create or copy a valid key and click **Save Key** again (Utter automatically strips spaces and line breaks). 402 means insufficient credits: add credits in OpenRouter. Cleanup errors fall back to raw text with dictionary replacements, so check your key and credits if cleanup repeatedly skips.
 
