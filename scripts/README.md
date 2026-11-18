@@ -39,4 +39,4 @@ defaults delete com.rajashekar.utter permissions.accessibilityRequested 2>/dev/n
 defaults delete com.rajashekar.utter permissions.inputMonitoringRequested 2>/dev/null || true
 ```
 
-Then reopen Utter (or choose **Setup…** from its menu bar icon) and grant access again. These permissions track signatures, which change with ad-hoc builds.
+Then reopen Utter (or choose **Settings…** from its menu bar icon) and grant access again. These permissions track signatures, which change with ad-hoc builds.

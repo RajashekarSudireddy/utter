@@ -8,7 +8,7 @@ Paths below are relative to [`Utter/`](../Utter):
 
 | Folder | Responsibility |
 | --- | --- |
-| `App/` | `UtterApp` scenes/menu, `AppModel` dependency composition, onboarding flow, permission polling and shutdown |
+| `App/` | `UtterApp` scenes/menu, `AppModel` dependency composition and `Utter Settings` presentation, onboarding state, permission polling and shutdown |
 | `Hotkey/` | Pure `HotkeyGesture` reducer and the `CGEventTap` adapter |
 | `Audio/` | Microphone capture, device-change observation, conversion, metering, temporary WAV, stop barrier |
 | `Transcription/` | Engine protocol, Apple live analysis/assets, selection/opt-in fallback, cloud chunking and OpenRouter transport/catalog |
@@ -16,10 +16,10 @@ Paths below are relative to [`Utter/`](../Utter):
 | `Dictionary/` | SwiftData vocabulary, bounded preferred-spelling hints, Unicode/CJK/code-safe replacements, editor |
 | `History/` | Shared `0600` backup-excluded personal-data store, WAL checkpointing, retention, records, search and history UI |
 | `Insertion/` | App activation, layout-aware paste shortcut, multi-item/type clipboard snapshot and serialized restoration |
-| `Settings/` | UserDefaults preferences, whitespace-stripped `0600` backup-excluded API key, settings UI and login registration |
-| `UI/` | `SetupView` onboarding, `PermissionsView` checklist, `SpeechAssetsView`, `AboutView`, and non-activating `RecordingOverlay` |
+| `Settings/` | UserDefaults preferences, whitespace-stripped `0600` backup-excluded API key, unified `SettingsView` (`Utter Settings`, with collapsible **Permissions** and **Try Dictation** sections alongside all settings), and login registration |
+| `UI/` | `PermissionsView` checklist, `SpeechAssetsView`, `AboutView`, and non-activating `RecordingOverlay` |
 
-[`AppModel.swift`](../Utter/App/AppModel.swift) injects recorder, selected transcription/cleanup engines, dictionary postprocessing, inserter, and frontmost-app lookup into the pipeline (and isolates defaults, storage, and global event taps automatically when hosted under XCTest). Both OpenRouter engines share `APIKeyStore` and `URLSession.shared`. Settings changes apply to subsequent engine calls without rebuilding the pipeline. Launch at login uses `SMAppService.mainApp`.
+[`AppModel.swift`](../Utter/App/AppModel.swift) injects recorder, selected transcription/cleanup engines, dictionary postprocessing, inserter, and frontmost-app lookup into the pipeline (and isolates defaults, storage, window presentation, and global event taps automatically when hosted under XCTest), and presents the unified `Utter Settings` window (`SettingsView`) — opening it automatically on first launch, after permission relaunches, or whenever required permissions are missing, and expanding/scrolling to **Permissions** (`PermissionsView`) when the hotkey is pressed without permissions. Both OpenRouter engines share `APIKeyStore` and `URLSession.shared`. Settings changes apply to subsequent engine calls without rebuilding the pipeline. Launch at login uses `SMAppService.mainApp`.
 
 ## Pipeline state and lifetime
 
@@ -32,7 +32,7 @@ failure → error(message)
 cancel  → idle
 ```
 
-`start(hints:)` accepts idle or error state, captures the frontmost app's bundle ID, name, process ID and current dictionary hints, connects the live buffer handler, starts capture, and pre-warms transcription (only when cloud STT or opt-in cloud STT fallback is enabled with a saved key) and on-device cleanup (`LanguageModelSession`). It schedules a 600-second automatic stop. It rejects starting without a target app or with Utter itself focused (except during the `Utter Setup` window's **Try It** step).
+`start(hints:)` accepts idle or error state, captures the frontmost app's bundle ID, name, process ID and current dictionary hints, connects the live buffer handler, starts capture, and pre-warms transcription (only when cloud STT or opt-in cloud STT fallback is enabled with a saved key) and on-device cleanup (`LanguageModelSession`). It schedules a 600-second automatic stop. It rejects starting without a target app or with Utter itself focused (except when the `Utter Settings` window's **Try Dictation** field is focused).
 
 `stop()` closes the recorder before transcription finalization. Empty transcription reports `"No speech was detected"`. Short space-delimited transcripts (at most three whitespace-separated words, unless Code tone is active or the text contains longer CJK/Kana/Hangul/Thai content) or cleanup Off bypass AI cleanup and run dictionary replacements. Otherwise the pipeline enters cleaning, validates the prepared result, and applies dictionary replacements. Empty/error/timeout/missing-key cleanup falls back to raw text **with** dictionary replacements applied (`postprocess(raw)`), logging cleanup errors without transcript text.
 
@@ -118,7 +118,7 @@ OpenRouter cleanup sends the system/user prompts to `/api/v1/chat/completions` w
 
 Retention defaults to 30 days, with Forever, 7 days and Off alternatives. Launch, new completions, retention changes, and opening `HistoryView` prune expired history. Clearing history (`clearHistory()` or setting retention to **Off**) saves the deletion and executes SQLite `PRAGMA wal_checkpoint(TRUNCATE); VACUUM;` on file-backed stores so deleted plaintext does not remain in `PersonalData.store-wal`, while preserving dictionary entries and the in-memory last transcript. UserDefaults stores engine/model/language/hotkey, `cloudFallbackEnabled`, tone overrides and retention preferences.
 
-`FileAPIKeyStorage` strips all whitespace and embedded `\r`/`\n` newlines and writes plaintext at `openrouter-key` in the same **0700** backup-excluded directory, creating a **0600** temporary file via POSIX `open` before writing and atomically renaming it into place with `isExcludedFromBackup = true`. `APIKeyStore` caches successful reads in memory (retrying transient file-read failures rather than locking in errors) and updates the cache immediately on **Save Key** (or Setup **Continue**) and **Remove Key**. It never uses UserDefaults or Keychain. See [SECURITY.md](../SECURITY.md).
+`FileAPIKeyStorage` strips all whitespace and embedded `\r`/`\n` newlines and writes plaintext at `openrouter-key` in the same **0700** backup-excluded directory, creating a **0600** temporary file via POSIX `open` before writing and atomically renaming it into place with `isExcludedFromBackup = true`. `APIKeyStore` caches successful reads in memory (retrying transient file-read failures rather than locking in errors) and updates the cache immediately on **Save Key** and **Remove Key**. It never uses UserDefaults or Keychain. See [SECURITY.md](../SECURITY.md).
 
 ## Timings and logging
 
