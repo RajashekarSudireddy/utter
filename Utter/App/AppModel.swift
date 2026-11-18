@@ -4,7 +4,19 @@ import os
 import SwiftData
 import SwiftUI
 
+struct ActiveAppSnapshot: Sendable {
+    let app: DictationContext?
+    let keyWindowTitle: String?
+    let hasTextResponder: Bool
+}
+
+@MainActor private final class DictationTargetBox {
+    var resolve: () -> DictationContext? = { nil }
+}
+
 @MainActor @Observable final class AppModel {
+    nonisolated static let settingsWindowTitle = "Utter Settings"
+
     nonisolated static var isRunningTests: Bool {
         NSClassFromString("XCTestCase") != nil
             || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
@@ -16,19 +28,34 @@ import SwiftUI
     let apiKeyStore: APIKeyStore
     let hotkey = HotkeyMonitor()
     let overlay = RecordingOverlay()
-    let recorder = AudioRecorder()
+    let recorder: AudioRecorder
     let appleSpeech = AppleSpeechTranscriptionEngine()
     let speechAssets: SpeechAssetSettings
     let transcription: SelectedTranscriptionEngine
     let personalData: PersonalDataStore
     let pipeline: DictationPipeline
     let windowPolicy: WindowActivationCoordinator
-    private let setupPresenter: any SetupWindowPresenting
+
+    var isTryDictationFocused = false {
+        didSet {
+            if oldValue, !isTryDictationFocused {
+                cancelSelfTargetedDictationIfNeeded()
+            }
+        }
+    }
+    var openRouterKeyDraft = ""
+    private(set) var settingsSessionID = 0
+    private(set) var focusPermissionsOnSession = false
+    private(set) var permissionsFocusRequestID = 0
+
+    private let settingsPresenter: any SettingsWindowPresenting
+    private let activeAppProvider: () -> ActiveAppSnapshot
     private let ephemeralDefaultsSuite: (defaults: UserDefaults, name: String)?
     private let ephemeralSupportDirectory: URL?
     private var activeObserver: NSObjectProtocol?
     private var aboutWindow: NSWindow?
     private var aboutCloseObserver: NSObjectProtocol?
+    private var isShuttingDown = false
 
     init(
         defaults: UserDefaults? = nil,
@@ -39,7 +66,12 @@ import SwiftUI
         apiKeyStore: APIKeyStore? = nil,
         personalData: PersonalDataStore? = nil,
         windowPolicy: WindowActivationCoordinator? = nil,
-        setupPresenter: (any SetupWindowPresenting)? = nil,
+        settingsPresenter: (any SettingsWindowPresenting)? = nil,
+        audioRecorder: (any AudioRecording)? = nil,
+        transcriptionEngine: TranscriptionEngine? = nil,
+        cleanupEngine: CleanupEngine? = nil,
+        inserter: TextInserting? = nil,
+        activeAppProvider: (() -> ActiveAppSnapshot)? = nil,
         startHotkeyTap: (() -> Bool)? = nil,
         isTesting: Bool = AppModel.isRunningTests
     ) {
@@ -81,6 +113,8 @@ import SwiftUI
         self.apiKeyStore = apiKeyStore ?? APIKeyStore(
             storage: FileAPIKeyStorage(applicationSupportDirectory: resolvedSupportDirectory)
         )
+        let resolvedRecorder = AudioRecorder()
+        self.recorder = resolvedRecorder
 
         if let personalData {
             self.personalData = personalData
@@ -114,14 +148,15 @@ import SwiftUI
             policy: isTesting ? NoOpActivationPolicy() : nil
         )
         self.windowPolicy = resolvedWindowPolicy
-        self.setupPresenter = setupPresenter ?? (
-            isTesting ? NoOpSetupWindowPresenter() : SetupWindowPresenter(policy: resolvedWindowPolicy)
+        self.settingsPresenter = settingsPresenter ?? (
+            isTesting ? NoOpSettingsWindowPresenter() : SettingsWindowPresenter(policy: resolvedWindowPolicy)
         )
+        self.activeAppProvider = activeAppProvider ?? Self.systemActiveAppSnapshot
 
         let session = URLSession.shared
         speechAssets = SpeechAssetSettings(provider: appleSpeech)
         let keyStore = self.apiKeyStore
-        transcription = SelectedTranscriptionEngine(
+        let defaultTranscription = SelectedTranscriptionEngine(
             settings: resolvedSettings,
             apple: appleSpeech,
             cloud: ChunkedCloudTranscriptionEngine(
@@ -130,31 +165,32 @@ import SwiftUI
             ),
             hasCloudKey: { try !keyStore.read().isEmpty }
         )
+        self.transcription = defaultTranscription
         let store = self.personalData
-        let onboardingState = self.onboarding
+        let targetBox = DictationTargetBox()
         pipeline = DictationPipeline(
-            recorder: recorder,
-            transcription: transcription,
-            cleanup: SelectedCleanupEngine(settings: resolvedSettings.cleanup, apiKeyStore: keyStore, session: session),
-            inserter: TextInserter(),
+            recorder: audioRecorder ?? resolvedRecorder,
+            transcription: transcriptionEngine ?? defaultTranscription,
+            cleanup: cleanupEngine ?? SelectedCleanupEngine(settings: resolvedSettings.cleanup, apiKeyStore: keyStore, session: session),
+            inserter: inserter ?? TextInserter(),
             postprocess: { store.replace($0) },
             cleanupEnabled: { resolvedSettings.cleanup.engine != .off },
             tonePreset: { context in
                 TonePreset.resolve(bundleID: context.bundleID, overrides: resolvedSettings.cleanup.toneOverrides)
             }
         ) {
-            guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
-            if app.bundleIdentifier == Bundle.main.bundleIdentifier {
-                guard onboardingState.step == .tryIt,
-                      let window = NSApp.keyWindow,
-                      window.title == "Utter Setup",
-                      window.firstResponder is NSText else { return nil }
-            }
-            return .init(bundleID: app.bundleIdentifier, appName: app.localizedName ?? "App", processID: app.processIdentifier)
+            targetBox.resolve()
+        }
+        targetBox.resolve = { [weak self] in
+            guard let self else { return nil }
+            return self.resolveDictationTarget(snapshot: self.activeAppProvider())
         }
         pipeline.onCompleted = { [weak self] completed in
             guard let self else { return }
-            if completed.app.bundleID == Bundle.main.bundleIdentifier, onboarding.step == .tryIt { onboarding.didDictate = true }
+            if completed.app.bundleID == Bundle.main.bundleIdentifier {
+                self.onboarding.didDictate = true
+                self.onboarding.complete()
+            }
             if self.pipeline.state == .idle,
                let notice = self.settings.cleanup.takeMissingKeyNotice(for: completed.cleanupStatus) {
                 overlay.showNotice(notice, duration: .seconds(6))
@@ -175,7 +211,7 @@ import SwiftUI
                     if pipeline.state == .recording { overlay.model.locked = hotkey.isLocked }
                 } else {
                     hotkey.reset()
-                    showSetup(at: .permissions)
+                    showSettings(focusPermissions: true)
                 }
             case .stop: pipeline.stop()
             case .cancel: pipeline.cancel()
@@ -187,15 +223,15 @@ import SwiftUI
             if state != .recording { hotkey.reset() }
         }
         pipeline.onCleanupFallback = { [weak self] in self?.overlay.showNotice($0) }
-        transcription.onNotice = { [weak self] in self?.overlay.model.transcriptionNotice = $0 }
+        defaultTranscription.onNotice = { [weak self] in self?.overlay.model.transcriptionNotice = $0 }
         overlay.model.dismiss = { [weak self] in self?.pipeline.dismissError() }
-        recorder.onLevel = { [weak self] in self?.overlay.model.level = $0 }
-        recorder.onInterruption = { [weak self] in self?.pipeline.handleRecorderInterruption() }
-        self.permissions.onMicrophoneRequestCompleted = { [weak self] in self?.setupPresenter.restoreAfterPermission() }
+        resolvedRecorder.onLevel = { [weak self] in self?.overlay.model.level = $0 }
+        resolvedRecorder.onInterruption = { [weak self] in self?.pipeline.handleRecorderInterruption() }
+        self.permissions.onMicrophoneRequestCompleted = { [weak self] in self?.settingsPresenter.restoreAfterPermission() }
         activeObserver = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.permissions.refresh()
-                self?.setupPresenter.restoreIfNeeded()
+                self?.settingsPresenter.restoreIfNeeded()
             }
         }
         let activateHotkey = startHotkeyTap ?? (isTesting ? { false } : { [hotkey] in hotkey.start() })
@@ -209,21 +245,85 @@ import SwiftUI
             return activateHotkey()
         }
     }
+
+    private static func systemActiveAppSnapshot() -> ActiveAppSnapshot {
+        let app = NSWorkspace.shared.frontmostApplication.map {
+            DictationContext(
+                bundleID: $0.bundleIdentifier,
+                appName: $0.localizedName ?? "App",
+                processID: $0.processIdentifier
+            )
+        }
+        let keyWindow = NSApp.keyWindow
+        return ActiveAppSnapshot(
+            app: app,
+            keyWindowTitle: keyWindow?.title,
+            hasTextResponder: keyWindow?.firstResponder is NSText
+        )
+    }
+
+    func resolveDictationTarget(snapshot: ActiveAppSnapshot) -> DictationContext? {
+        guard let app = snapshot.app else { return nil }
+        if app.bundleID == Bundle.main.bundleIdentifier {
+            guard isTryDictationFocused,
+                  snapshot.keyWindowTitle == Self.settingsWindowTitle,
+                  snapshot.hasTextResponder else { return nil }
+        }
+        return app
+    }
+
+    func cancelSelfTargetedDictationIfNeeded() {
+        guard pipeline.hasCancelableWork,
+              pipeline.activeTargetBundleID == Bundle.main.bundleIdentifier else { return }
+        pipeline.cancel()
+    }
+
+    func handleSettingsWindowDidResignKey() {
+        cancelSelfTargetedDictationIfNeeded()
+    }
+
+    func handleSettingsWindowWillClose() {
+        isTryDictationFocused = false
+        if pipeline.hasCancelableWork,
+           (pipeline.activeTargetBundleID == Bundle.main.bundleIdentifier || pipeline.state == .recording) {
+            pipeline.cancel()
+        }
+        try? OpenRouterKeyView.commitKeyDraft(&openRouterKeyDraft, to: apiKeyStore)
+        if !isShuttingDown && !permissions.isRelaunching {
+            onboarding.complete()
+        }
+    }
+
     func start() {
+        isShuttingDown = false
         do { try personalData.prune() } catch { personalData.errorMessage = error.localizedDescription }
         permissions.start()
-        presentInitialSetup(permissionsReady: permissions.ready)
+        presentInitialSettings(permissionsReady: permissions.ready)
     }
-    func presentInitialSetup(permissionsReady: Bool) {
-        if let step = onboarding.consumeRelaunchStep() { showSetup(at: step) }
-        else if !onboarding.hasCompletedOnboarding { showSetup() }
-        else if !permissionsReady { showSetup(at: .permissions) }
+
+    func presentInitialSettings(permissionsReady: Bool) {
+        if onboarding.consumeRelaunchFlag() {
+            showSettings(focusPermissions: true)
+        } else if !onboarding.hasCompletedOnboarding {
+            showSettings(focusPermissions: false)
+        } else if !permissionsReady {
+            showSettings(focusPermissions: true)
+        }
     }
+
     func hotkeyChanged() { pipeline.cancel(); hotkey.preset = settings.hotkey }
-    func showSetup(at step: OnboardingState.Step? = nil) {
-        onboarding.reopen(at: step, permissionsReady: permissions.ready)
-        setupPresenter.show(model: self)
+
+    func showSettings(focusPermissions: Bool = false) {
+        if !settingsPresenter.isOpen {
+            settingsSessionID += 1
+            focusPermissionsOnSession = focusPermissions
+        }
+        if focusPermissions {
+            permissionsFocusRequestID += 1
+        }
+        settingsPresenter.show(model: self)
     }
+
     func showAbout() {
         if aboutWindow == nil {
             let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 420, height: 360),
@@ -240,8 +340,11 @@ import SwiftUI
         NSApp.activate()
         aboutWindow?.makeKeyAndOrderFront(nil)
     }
+
     func quit() { NSApp.terminate(nil) }
+
     func shutdown() async {
+        isShuttingDown = true
         if let activeObserver {
             NotificationCenter.default.removeObserver(activeObserver)
             self.activeObserver = nil
@@ -264,79 +367,102 @@ import SwiftUI
     }
 }
 
-@MainActor protocol SetupWindowPresenting: AnyObject {
+@MainActor protocol SettingsWindowPresenting: AnyObject {
+    var isOpen: Bool { get }
     func show(model: AppModel)
     func restoreIfNeeded()
     func restoreAfterPermission()
 }
 
-@MainActor final class NoOpSetupWindowPresenter: SetupWindowPresenting {
-    func show(model: AppModel) {}
+@MainActor final class NoOpSettingsWindowPresenter: SettingsWindowPresenting {
+    private(set) var isOpen = false
+    func show(model: AppModel) { isOpen = true }
     func restoreIfNeeded() {}
     func restoreAfterPermission() {}
 }
 
-@MainActor final class SetupWindowPresenter: NSObject, SetupWindowPresenting, NSWindowDelegate {
-    private let logger = Logger(subsystem: "com.rajashekar.utter", category: "setup")
-    private let focus: any SetupWindowFocus
+@MainActor final class SettingsWindowPresenter: NSObject, SettingsWindowPresenting, NSWindowDelegate {
+    private let logger = Logger(subsystem: "com.rajashekar.utter", category: "settings")
+    private let focus: any SettingsWindowFocus
     private let policy: WindowActivationCoordinator
+    private weak var presentedModel: AppModel?
     private var window: NSWindow?
-    private var isOpen = false
+    private(set) var isOpen = false
     nonisolated(unsafe) private var deactivateObserver: NSObjectProtocol?
 
-    init(policy: WindowActivationCoordinator, focus: (any SetupWindowFocus)? = nil) {
+    init(policy: WindowActivationCoordinator, focus: (any SettingsWindowFocus)? = nil) {
         self.policy = policy
-        self.focus = focus ?? AppKitSetupWindowFocus()
+        self.focus = focus ?? AppKitSettingsWindowFocus()
         super.init()
         deactivateObserver = NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.logger.notice("Application deactivated while Setup is open: \(self?.isOpen ?? false)") }
+            MainActor.assumeIsolated { self?.logger.notice("Application deactivated while Settings is open: \(self?.isOpen ?? false)") }
         }
     }
+
     func show(model: AppModel) {
+        presentedModel = model
         if window == nil {
-            let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 580, height: 640),
-                                  styleMask: [.titled, .closable], backing: .buffered, defer: false)
-            window.title = "Utter Setup"
+            let window = NSWindow(
+                contentRect: .init(x: 0, y: 0, width: 580, height: 680),
+                styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                backing: .buffered,
+                defer: false
+            )
+            window.title = AppModel.settingsWindowTitle
+            window.contentMinSize = NSSize(width: 540, height: 480)
+            window.setContentSize(NSSize(width: 580, height: 680))
             window.isReleasedWhenClosed = false
             window.hidesOnDeactivate = false
             window.collectionBehavior.insert(.moveToActiveSpace)
             window.delegate = self
-            window.contentView = NSHostingView(rootView: SetupView(model: model, close: { [weak window] in window?.close() }))
+            window.contentView = NSHostingView(
+                rootView: SettingsView(model: model).environment(model.personalData)
+            )
             window.center()
             self.window = window
         }
         isOpen = true
-        policy.open("setup")
-        logger.notice("Showing Setup")
+        policy.open("settings")
+        logger.notice("Showing Settings")
         if let window { focus.activateAndPresent(window) }
-        logger.notice("Setup presented; visible: \(self.window?.isVisible ?? false), active: \(self.focus.isActive)")
+        logger.notice("Settings presented; visible: \(self.window?.isVisible ?? false), active: \(self.focus.isActive)")
     }
+
     func restoreIfNeeded() {
         guard let window else { return }
         Self.recoverIfNeeded(window: window, isOpen: isOpen, focus: focus)
     }
+
     func restoreAfterPermission() {
         guard let window else { return }
-        logger.notice("Microphone request completed; Setup open: \(self.isOpen), visible: \(window.isVisible), active: \(self.focus.isActive)")
+        logger.notice("Microphone request completed; Settings open: \(self.isOpen), visible: \(window.isVisible), active: \(self.focus.isActive)")
         guard isOpen, !window.isVisible else { return }
-        logger.notice("Restoring ordered-out Setup without activating")
+        logger.notice("Restoring ordered-out Settings without activating")
         focus.orderFrontRegardless(window)
     }
-    static func recoverIfNeeded(window: NSWindow, isOpen: Bool, focus: any SetupWindowFocus) {
+
+    static func recoverIfNeeded(window: NSWindow, isOpen: Bool, focus: any SettingsWindowFocus) {
         guard isOpen, focus.isActive, !window.isVisible, !focus.hasOtherVisibleWindow(than: window) else { return }
         focus.recover(window)
     }
+
+    func windowDidResignKey(_ notification: Notification) {
+        presentedModel?.handleSettingsWindowDidResignKey()
+    }
+
     func windowWillClose(_ notification: Notification) {
         isOpen = false
-        policy.close("setup")
-        logger.notice("Setup closed")
+        presentedModel?.handleSettingsWindowWillClose()
+        policy.close("settings")
+        logger.notice("Settings closed")
     }
+
     deinit {
         if let deactivateObserver { NotificationCenter.default.removeObserver(deactivateObserver) }
     }
 }
 
-@MainActor protocol SetupWindowFocus {
+@MainActor protocol SettingsWindowFocus {
     var isActive: Bool { get }
     func hasOtherVisibleWindow(than window: NSWindow) -> Bool
     func activateAndPresent(_ window: NSWindow)
@@ -344,7 +470,7 @@ import SwiftUI
     func orderFrontRegardless(_ window: NSWindow)
 }
 
-extension SetupWindowFocus {
+extension SettingsWindowFocus {
     func activateAndPresent(_ window: NSWindow) {
         guard !AppModel.isRunningTests else { return }
         NSApp.activate()
@@ -352,7 +478,7 @@ extension SetupWindowFocus {
     }
 }
 
-@MainActor private struct AppKitSetupWindowFocus: SetupWindowFocus {
+@MainActor private struct AppKitSettingsWindowFocus: SettingsWindowFocus {
     var isActive: Bool { NSApp.isActive }
     func hasOtherVisibleWindow(than window: NSWindow) -> Bool {
         NSApp.windows.contains { $0 !== window && $0.isVisible && $0.canBecomeKey }

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Shared download controls keep setup and Settings in sync.
+/// On-device speech asset status and download controls.
 struct SpeechAssetsView: View {
     let assets: SpeechAssetSettings
     let language: String
@@ -9,17 +9,18 @@ struct SpeechAssetsView: View {
             if case .ready = assets.availability { return true }
             return false
         }()
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Transcribes live on this Mac. Download speech assets once for your language. Optional OpenRouter fallback can be enabled in Settings.")
-                .font(.callout).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Transcribes live on this Mac. Download speech assets once for your language.")
+                .font(.caption).foregroundStyle(.secondary)
             switch assets.availability {
             case .ready(let locale):
                 Label("Ready · \(Locale.current.localizedString(forIdentifier: locale.identifier) ?? locale.identifier)", systemImage: "checkmark.circle")
+                    .font(.callout)
                     .foregroundStyle(.green)
             case .needsDownload:
                 Text("Speech assets need to be downloaded before on-device dictation can work.").font(.callout)
             case .unavailable(let reason):
-                Text(reason + " Choose a supported language in Settings, or add a key and use OpenRouter.").font(.callout)
+                Text(reason + " Choose a supported language above, or add an OpenRouter key and use cloud transcription.").font(.callout)
             }
             if case .needsDownload = assets.availability {
                 Button("Download Speech Assets") { Task { await assets.download(language: language) } }

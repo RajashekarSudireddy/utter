@@ -107,7 +107,7 @@ final class RecordingAudioStream: @unchecked Sendable {
             return try await cloud.transcribe(audioURL: audioURL, hints: hints)
         }
         guard try hasCloudKey() else {
-            throw UtterError.message("Add an OpenRouter key in Setup or Settings, or choose on-device transcription and download speech assets.")
+            throw UtterError.message("Add an OpenRouter key in Settings…, or choose on-device transcription and download speech assets.")
         }
         return try await cloud.transcribe(audioURL: audioURL, hints: hints)
     }
@@ -115,7 +115,7 @@ final class RecordingAudioStream: @unchecked Sendable {
     private static func unavailableError(for status: AppleSpeechAvailability) -> UtterError {
         switch status {
         case .needsDownload:
-            return .message("On-device speech assets are not installed. Download speech assets for your language in Setup or Settings, then try again.")
+            return .message("On-device speech assets are not installed. Download speech assets for your language in Settings…, then try again.")
         case .unavailable(let reason):
             return .message(reason)
         case .ready:

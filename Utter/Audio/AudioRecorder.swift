@@ -178,7 +178,7 @@ final class AudioWriter: @unchecked Sendable {
 
     func start() throws {
         guard authorizationStatus() == .authorized else {
-            throw UtterError.message("Allow Microphone access in Setup… before dictating.")
+            throw UtterError.message("Allow Microphone access in Settings… before dictating.")
         }
         guard writer == nil else { return }
         let engine = makeEngine()

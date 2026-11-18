@@ -22,8 +22,7 @@ import SwiftUI
                 openWindow(id: "history")
                 NSApp.activate()
             }
-            SettingsLink { Text("Settings…") }.keyboardShortcut(",")
-            Button("Setup…") { model.showSetup() }
+            Button("Settings…") { model.showSettings() }.keyboardShortcut(",")
             Divider()
             Button("About Utter") { model.showAbout() }
             Button("Quit Utter") { model.quit() }.keyboardShortcut("q")
@@ -32,16 +31,14 @@ import SwiftUI
             HistoryView(store: model.personalData)
                 .onAppear { model.windowPolicy.open("history") }
                 .onDisappear { model.windowPolicy.close("history") }
-        }.defaultSize(width: 1100, height: 650)
-            .defaultLaunchBehavior(.suppressed)
-        Settings {
-            SettingsView(settings: model.settings, apiKeyStore: model.apiKeyStore, speechAssets: model.speechAssets, onHotkeyChange: model.hotkeyChanged)
-                .environment(model.personalData)
-                .onAppear {
-                    model.windowPolicy.open("settings")
-                    NSApp.activate()
-                }
-                .onDisappear { model.windowPolicy.close("settings") }
+        }
+        .defaultSize(width: 1100, height: 650)
+        .defaultLaunchBehavior(.suppressed)
+        .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button("Settings…") { model.showSettings() }
+                    .keyboardShortcut(",")
+            }
         }
     }
 }

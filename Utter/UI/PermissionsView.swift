@@ -12,9 +12,11 @@ struct PermissionsView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            Text("Allow these permissions to dictate into the app you’re using. Status updates automatically.")
-                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Allow these permissions so Utter can listen for your shortcut, record speech, and paste into the active app. Status updates automatically.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             permission("Microphone", detail: "Capture your voice while recording.", granted: permissions.microphone,
                        request: permissions.requestMicrophone, pane: "Privacy_Microphone")
             Divider()
@@ -23,28 +25,35 @@ struct PermissionsView: View {
             Divider()
             permission("Input Monitoring", detail: "Observe the global dictation hotkey.", granted: permissions.inputMonitoring,
                        request: permissions.requestInputMonitoring, pane: "Privacy_ListenEvent", requested: permissions.inputMonitoringRequested)
-            DisclosureGroup("Not working after an update?") {
-                Text("Utter is distributed unsigned and uses an ad-hoc signature. After each update, open System Settings → Privacy & Security. In Accessibility and Input Monitoring, select the stale Utter entry and click ‘−’ to remove it. Add Utter from Applications again with ‘+’, enable it, then quit and reopen Utter. If macOS blocks launch, choose Open Anyway in Privacy & Security.")
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            if permissions.ready {
-                Label("All permissions are ready.", systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(.green).fixedSize(horizontal: false, vertical: true)
-            } else {
-                Text("After changing permissions, macOS may require you to quit and reopen Utter. Status updates automatically.")
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
             if permissions.needsRelaunch {
-                HStack {
-                    Text("Quit and reopen Utter").foregroundStyle(.orange)
-                    Button("Quit and reopen Utter") {
+                Divider()
+                HStack(spacing: 12) {
+                    Label("Reopen Utter to finish activating Input Monitoring.", systemImage: "arrow.clockwise.circle.fill")
+                        .font(.callout)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button("Quit and Reopen Utter") {
                         guard !relaunching else { return }
                         relaunching = true
                         relaunch()
                     }
                     .disabled(relaunching)
                 }
+            } else if !permissions.ready {
+                Text("After changing permissions in System Settings, macOS may ask you to quit and reopen Utter.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
+            DisclosureGroup("Not working after an update?") {
+                Text("Utter is distributed unsigned and uses an ad-hoc signature. After each update, open System Settings → Privacy & Security. In Accessibility and Input Monitoring, select the stale Utter entry and click ‘−’ to remove it. Add Utter from Applications again with ‘+’, enable it, then quit and reopen Utter. If macOS blocks launch, choose Open Anyway in Privacy & Security.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 4)
+            }
+            .font(.callout)
         }
         .onChange(of: permissions.needsRelaunch) { _, needsRelaunch in
             if !needsRelaunch { relaunching = false }
@@ -53,26 +62,33 @@ struct PermissionsView: View {
 
     private func permission(_ name: String, detail: String, granted: Bool,
                             request: @escaping () -> Void, pane: String, requested: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Label(name, systemImage: granted ? "checkmark.circle.fill" : "circle")
-                    .font(.headline).foregroundStyle(granted ? Color.green : Color.primary)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(granted ? Color.green : Color.primary)
                 Spacer()
-                Text(granted ? "Allowed" : "Required").foregroundStyle(.secondary)
+                Text(granted ? "Allowed" : "Required")
+                    .font(.caption)
+                    .foregroundStyle(granted ? Color.green : Color.secondary)
             }
-            Text(detail).font(.callout).foregroundStyle(.secondary)
+            Text(detail).font(.caption).foregroundStyle(.secondary)
             if !granted && (pane == "Privacy_ListenEvent" || pane == "Privacy_Accessibility") {
-                Text("Turn on Utter in the list. If Utter isn’t listed, click + and add /Applications/Utter.app")
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text("Turn on Utter in the list. If Utter isn’t listed, click + and add /Applications/Utter.app.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            HStack {
+            HStack(spacing: 8) {
                 if let buttonTitle = Self.requestButtonTitle(granted: granted, requested: requested) {
                     Button(buttonTitle) {
                         if requested { retriggerTCCRegistration(for: pane) }
                         request()
                     }
+                    .controlSize(.small)
                 }
                 Button("Open System Settings") { permissions.openPane(pane) }
+                    .controlSize(.small)
             }
         }
     }

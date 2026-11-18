@@ -63,14 +63,14 @@ import Observation
             system.open(url)
         }
     }
-    func relaunch(setupStep: OnboardingState.Step) {
+    func relaunchReopeningSettings() {
         guard !isRelaunching else { return }
         isRelaunching = true
-        OnboardingState.saveRelaunchStep(setupStep, defaults: defaults)
-        system.relaunch(setupStep: setupStep) { [weak self] succeeded in
+        OnboardingState.saveRelaunchFlag(defaults: defaults)
+        system.relaunch { [weak self] succeeded in
             guard let self else { return }
             if !succeeded {
-                OnboardingState.clearRelaunchStep(defaults: self.defaults)
+                OnboardingState.clearRelaunchFlag(defaults: self.defaults)
                 self.isRelaunching = false
             }
         }
@@ -83,13 +83,13 @@ import Observation
     func requestAccessibility()
     func requestInputMonitoring()
     func open(_ url: URL)
-    func relaunch(setupStep: OnboardingState.Step)
-    func relaunch(setupStep: OnboardingState.Step, completion: @escaping @MainActor (Bool) -> Void)
+    func relaunch()
+    func relaunch(completion: @escaping @MainActor (Bool) -> Void)
 }
 
 extension PermissionSystem {
-    func relaunch(setupStep: OnboardingState.Step, completion: @escaping @MainActor (Bool) -> Void) {
-        relaunch(setupStep: setupStep)
+    func relaunch(completion: @escaping @MainActor (Bool) -> Void) {
+        relaunch()
         completion(true)
     }
 }
@@ -103,21 +103,21 @@ extension PermissionSystem {
     }
     func requestInputMonitoring() { _ = CGRequestListenEventAccess() }
     func open(_ url: URL) { NSWorkspace.shared.open(url) }
-    func relaunch(setupStep: OnboardingState.Step) {
-        relaunch(setupStep: setupStep) { _ in }
+    func relaunch() {
+        relaunch { _ in }
     }
-    func relaunch(setupStep: OnboardingState.Step, completion: @escaping @MainActor (Bool) -> Void) {
+    func relaunch(completion: @escaping @MainActor (Bool) -> Void) {
         Task { @MainActor in
             await (NSApp.delegate as? UtterAppDelegate)?.model.shutdown()
             let configuration = NSWorkspace.OpenConfiguration()
             configuration.createsNewApplicationInstance = true
-            OnboardingState.saveRelaunchStep(setupStep)
+            OnboardingState.saveRelaunchFlag()
             let launchedApp = try? await NSWorkspace.shared.openApplication(
                 at: Bundle.main.bundleURL,
                 configuration: configuration
             )
             guard launchedApp != nil else {
-                OnboardingState.clearRelaunchStep()
+                OnboardingState.clearRelaunchFlag()
                 (NSApp.delegate as? UtterAppDelegate)?.model.permissions.start()
                 completion(false)
                 return

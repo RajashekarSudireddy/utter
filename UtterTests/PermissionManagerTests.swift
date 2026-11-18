@@ -49,8 +49,9 @@ import Testing
         permissions.onRefresh = { true }
         permissions.refresh()
         #expect(!permissions.needsRelaunch)
-        permissions.relaunch(setupStep: .permissions)
-        #expect(system.relaunchStep == .permissions)
+        permissions.relaunchReopeningSettings()
+        #expect(system.relaunchCount == 1)
+        #expect(OnboardingState(defaults: defaults).consumeRelaunchFlag())
     }
 
     @Test func startInvalidatesExistingTimerAndRelaunchPreventsDuplicates() throws {
@@ -69,21 +70,21 @@ import Testing
         #expect(!permissions.hasActiveTimer)
 
         // Rapid double-click on relaunch must only invoke system.relaunch once.
-        permissions.relaunch(setupStep: .permissions)
-        permissions.relaunch(setupStep: .permissions)
+        permissions.relaunchReopeningSettings()
+        permissions.relaunchReopeningSettings()
         #expect(permissions.isRelaunching)
         #expect(system.relaunchCount == 1)
 
-        // Failed launch resets isRelaunching and clears persisted relaunch step so user can retry.
+        // Failed launch resets isRelaunching and clears persisted relaunch flag so user can retry.
         system.relaunchCompletion?(false)
         #expect(!permissions.isRelaunching)
-        #expect(OnboardingState(defaults: defaults).consumeRelaunchStep() == nil)
+        #expect(!OnboardingState(defaults: defaults).consumeRelaunchFlag())
 
-        permissions.relaunch(setupStep: .tryIt)
+        permissions.relaunchReopeningSettings()
         #expect(system.relaunchCount == 2)
-        #expect(system.relaunchStep == .tryIt)
         system.relaunchCompletion?(true)
         #expect(permissions.isRelaunching)
+        #expect(OnboardingState(defaults: defaults).consumeRelaunchFlag())
     }
 }
 
@@ -93,7 +94,6 @@ import Testing
     var inputRequests = 0
     var accessibilityRequests = 0
     var urls: [URL] = []
-    var relaunchStep: OnboardingState.Step?
     var relaunchCount = 0
     var deferRelaunchCompletion = false
     var relaunchCompletion: (@MainActor (Bool) -> Void)?
@@ -102,12 +102,10 @@ import Testing
     func requestAccessibility() { accessibilityRequests += 1 }
     func requestInputMonitoring() { inputRequests += 1 }
     func open(_ url: URL) { urls.append(url) }
-    func relaunch(setupStep: OnboardingState.Step) {
-        relaunchStep = setupStep
+    func relaunch() {
         relaunchCount += 1
     }
-    func relaunch(setupStep: OnboardingState.Step, completion: @escaping @MainActor (Bool) -> Void) {
-        relaunchStep = setupStep
+    func relaunch(completion: @escaping @MainActor (Bool) -> Void) {
         relaunchCount += 1
         if deferRelaunchCompletion {
             relaunchCompletion = completion

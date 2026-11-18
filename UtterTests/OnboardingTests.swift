@@ -4,80 +4,268 @@ import Testing
 @testable import Utter
 
 @MainActor struct OnboardingTests {
-    @Test func completionPersistsOnlyWhenFinishedAndSetupCanReopen() throws {
+    @Test func completionPersistsOnlyWhenFinishedAndRelaunchFlagIsSingleShot() throws {
         let name = "utter-onboarding-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set(3, forKey: "onboardingStep")
+
         let state = OnboardingState(defaults: defaults)
         #expect(!state.hasCompletedOnboarding)
-        #expect(state.step == .welcome)
-        state.back()
-        #expect(state.step == .welcome)
-        for step in OnboardingState.Step.allCases.dropFirst() {
-            state.next()
-            #expect(state.step == step)
-            #expect(!state.hasCompletedOnboarding)
-        }
-        state.next()
-        #expect(state.step == .tryIt)
-        #expect(!OnboardingState(defaults: defaults).hasCompletedOnboarding)
+        #expect(!state.didDictate)
+        #expect(!state.consumeRelaunchFlag())
+
+        OnboardingState.saveRelaunchFlag(defaults: defaults)
+        #expect(state.consumeRelaunchFlag())
+        #expect(!state.consumeRelaunchFlag())
+
         state.didDictate = true
         state.complete()
-        #expect(OnboardingState(defaults: defaults).hasCompletedOnboarding)
-        state.reopen(at: .permissions)
-        #expect(state.step == .permissions)
-        #expect(!state.didDictate)
         #expect(state.hasCompletedOnboarding)
-        state.reopen()
-        #expect(state.step == .welcome)
-    }
-
-    @Test func progressResumesUntilCompleted() throws {
-        let name = "utter-progress-\(UUID())"
-        let defaults = try #require(UserDefaults(suiteName: name))
-        defer { defaults.removePersistentDomain(forName: name) }
-        let fresh = OnboardingState(defaults: defaults)
-        #expect(fresh.step == .welcome)
-        fresh.next()
-        fresh.next()
-        fresh.reopen()
-        #expect(fresh.step == .transcription)
-        let restored = OnboardingState(defaults: defaults)
-        #expect(restored.step == .transcription)
-        restored.reopen(permissionsReady: false)
-        #expect(restored.step == .transcription)
-        restored.complete()
         #expect(defaults.object(forKey: "onboardingStep") == nil)
-        let completed = OnboardingState(defaults: defaults)
-        completed.reopen(permissionsReady: true)
-        #expect(completed.step == .welcome)
-        completed.reopen(permissionsReady: false)
-        #expect(completed.step == .permissions)
+        #expect(OnboardingState(defaults: defaults).hasCompletedOnboarding)
     }
 
-    @Test func relaunchReopensStepAfterCompletedOnboarding() async throws {
-        let name = "utter-relaunch-\(UUID())"
+    @Test func firstLaunchMissingPermissionsCompletedQuietAndRelaunchOpenUnifiedSettingsAppropriately() async throws {
+        let name = "utter-launch-flow-\(UUID())"
         let defaults = try #require(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
-        let onboarding = OnboardingState(defaults: defaults)
-        onboarding.complete()
-        OnboardingState.saveRelaunchStep(.permissions, defaults: defaults)
-        let restored = OnboardingState(defaults: try #require(UserDefaults(suiteName: name)))
-        let presenter = TestSetupPresenter()
-        let model = AppModel(initialOnboarding: restored, setupPresenter: presenter)
-        model.presentInitialSetup(permissionsReady: true)
+
+        // 1. First launch opens unified Settings even when permissions are already ready.
+        let firstRunPresenter = TestSettingsPresenter()
+        let firstRunOnboarding = OnboardingState(defaults: defaults)
+        let firstRunModel = AppModel(
+            defaults: defaults,
+            initialOnboarding: firstRunOnboarding,
+            settingsPresenter: firstRunPresenter
+        )
+        firstRunModel.presentInitialSettings(permissionsReady: true)
+        #expect(firstRunPresenter.shows == 1)
+        #expect(!firstRunModel.focusPermissionsOnSession)
+        #expect(firstRunModel.permissionsFocusRequestID == 0)
+
+        // Closing Settings marks onboarding complete so subsequent ready launches stay quiet.
+        firstRunPresenter.simulateClose(model: firstRunModel)
+        #expect(firstRunOnboarding.hasCompletedOnboarding)
+        await firstRunModel.shutdown()
+
+        // 2. Completed onboarding + ready permissions does NOT open Settings on launch.
+        let quietPresenter = TestSettingsPresenter()
+        let completedOnboarding = OnboardingState(defaults: defaults)
+        #expect(completedOnboarding.hasCompletedOnboarding)
+        let quietModel = AppModel(
+            defaults: defaults,
+            initialOnboarding: completedOnboarding,
+            settingsPresenter: quietPresenter
+        )
+        quietModel.presentInitialSettings(permissionsReady: true)
+        #expect(quietPresenter.shows == 0)
+        await quietModel.shutdown()
+
+        // 3. Completed onboarding + missing permissions opens Settings focused on Permissions.
+        let missingPermsPresenter = TestSettingsPresenter()
+        let missingPermsModel = AppModel(
+            defaults: defaults,
+            initialOnboarding: OnboardingState(defaults: defaults),
+            settingsPresenter: missingPermsPresenter
+        )
+        missingPermsModel.presentInitialSettings(permissionsReady: false)
+        #expect(missingPermsPresenter.shows == 1)
+        #expect(missingPermsModel.focusPermissionsOnSession)
+        #expect(missingPermsModel.permissionsFocusRequestID == 1)
+        await missingPermsModel.shutdown()
+
+        // 4. Relaunch flag reopens Settings once even when onboarding is complete and permissions are ready.
+        OnboardingState.saveRelaunchFlag(defaults: defaults)
+        let relaunchPresenter = TestSettingsPresenter()
+        let relaunchModel = AppModel(
+            defaults: defaults,
+            initialOnboarding: OnboardingState(defaults: defaults),
+            settingsPresenter: relaunchPresenter
+        )
+        relaunchModel.presentInitialSettings(permissionsReady: true)
+        #expect(relaunchPresenter.shows == 1)
+        #expect(relaunchModel.focusPermissionsOnSession)
+        #expect(relaunchModel.permissionsFocusRequestID == 1)
+
+        // Single-shot: calling presentInitialSettings again does not reopen.
+        relaunchModel.presentInitialSettings(permissionsReady: true)
+        #expect(relaunchPresenter.shows == 1)
+        await relaunchModel.shutdown()
+    }
+
+    @Test func hotkeyWithoutPermissionsResetsAndFocusesPermissionsInSettings() async {
+        let presenter = TestSettingsPresenter()
+        let model = AppModel(settingsPresenter: presenter)
+        #expect(!model.permissions.ready)
+
+        model.hotkey.onAction?(.start)
         #expect(presenter.shows == 1)
-        #expect(restored.step == .permissions)
-        model.presentInitialSetup(permissionsReady: true)
-        #expect(presenter.shows == 1)
-        #expect(restored.consumeRelaunchStep() == nil)
+        #expect(model.focusPermissionsOnSession)
+        #expect(model.permissionsFocusRequestID == 1)
+
+        // Pressing hotkey again while Settings is already open scrolls/focuses Permissions again without starting session over.
+        let sessionBefore = model.settingsSessionID
+        model.hotkey.onAction?(.start)
+        #expect(presenter.shows == 2)
+        #expect(model.settingsSessionID == sessionBefore)
+        #expect(model.permissionsFocusRequestID == 2)
         await model.shutdown()
     }
 
-    @Test func permissionRefreshDoesNotPresentOrReplaceSetup() async {
-        let presenter = TestSetupPresenter()
-        let model = AppModel(setupPresenter: presenter)
-        model.showSetup()
+    @Test func closingSettingsCommitsKeyDraftAndSkipsPrematureCompletionDuringRelaunchOrShutdown() async throws {
+        let name = "utter-close-commit-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let system = IsolatedPermissionSystem()
+        system.deferRelaunch = true
+        let permissions = PermissionManager(system: system, defaults: defaults)
+        let keyStorage = FakeAPIKeyStorage()
+        keyStorage.key = ""
+        let keyStore = APIKeyStore(storage: keyStorage)
+        let presenter = TestSettingsPresenter()
+        let model = AppModel(
+            defaults: defaults,
+            permissions: permissions,
+            apiKeyStore: keyStore,
+            settingsPresenter: presenter
+        )
+
+        // During an in-progress relaunch, closing Settings must NOT prematurely mark onboarding complete.
+        model.showSettings()
+        model.openRouterKeyDraft = "  sk-or-v1-auto\nkey "
+        permissions.relaunchReopeningSettings()
+        #expect(permissions.isRelaunching)
+        presenter.simulateClose(model: model)
+        #expect(!model.onboarding.hasCompletedOnboarding)
+        #expect(try keyStore.read() == "sk-or-v1-autokey")
+        #expect(model.openRouterKeyDraft.isEmpty)
+
+        // Abort relaunch so user closes Settings normally -> onboarding completes.
+        system.pendingCompletion?(false)
+        #expect(!permissions.isRelaunching)
+        model.showSettings()
+        presenter.simulateClose(model: model)
+        #expect(model.onboarding.hasCompletedOnboarding)
+        await model.shutdown()
+
+        // During app shutdown, closing Settings does not mark a fresh onboarding complete.
+        let shutdownName = "utter-shutdown-close-\(UUID())"
+        let shutdownDefaults = try #require(UserDefaults(suiteName: shutdownName))
+        defer { shutdownDefaults.removePersistentDomain(forName: shutdownName) }
+        let shutdownPresenter = TestSettingsPresenter()
+        let shutdownModel = AppModel(defaults: shutdownDefaults, settingsPresenter: shutdownPresenter)
+        await shutdownModel.shutdown()
+        shutdownPresenter.simulateClose(model: shutdownModel)
+        #expect(!shutdownModel.onboarding.hasCompletedOnboarding)
+    }
+
+    @Test func dictationInsideSettingsWorksOnlyWhenTryDictationIsFocused() async throws {
+        let selfBundleID = Bundle.main.bundleIdentifier
+        let utterApp = DictationContext(bundleID: selfBundleID, appName: "Utter", processID: ProcessInfo.processInfo.processIdentifier)
+        let externalApp = DictationContext(bundleID: "com.apple.TextEdit", appName: "TextEdit", processID: 777)
+
+        var activeSnapshot = ActiveAppSnapshot(
+            app: utterApp,
+            keyWindowTitle: AppModel.settingsWindowTitle,
+            hasTextResponder: true
+        )
+        let recorder = MockSettingsRecorder()
+        let transcription = MockSettingsTranscription()
+        let cleanup = MockSettingsCleanup()
+        let inserter = MockSettingsInserter()
+        let presenter = TestSettingsPresenter()
+        let model = AppModel(
+            settingsPresenter: presenter,
+            audioRecorder: recorder,
+            transcriptionEngine: transcription,
+            cleanupEngine: cleanup,
+            inserter: inserter,
+            activeAppProvider: { activeSnapshot }
+        )
+
+        // 1. API key / Model ID / other text field focused inside Utter Settings (isTryDictationFocused == false) -> REJECTED!
+        #expect(!model.isTryDictationFocused)
+        model.pipeline.start()
+        #expect(recorder.starts == 0)
+        #expect(model.pipeline.state == .error("Focus an app with a text field before dictating."))
+        model.pipeline.dismissError()
+
+        // 2. Try Dictation focused, but another Utter window (e.g. Utter History) is key -> REJECTED!
+        model.isTryDictationFocused = true
+        activeSnapshot = ActiveAppSnapshot(app: utterApp, keyWindowTitle: "Utter History", hasTextResponder: true)
+        model.pipeline.start()
+        #expect(recorder.starts == 0)
+        #expect(model.pipeline.state == .error("Focus an app with a text field before dictating."))
+        model.pipeline.dismissError()
+
+        // 3. Try Dictation focused, Utter Settings key, but no text responder -> REJECTED!
+        activeSnapshot = ActiveAppSnapshot(app: utterApp, keyWindowTitle: AppModel.settingsWindowTitle, hasTextResponder: false)
+        model.pipeline.start()
+        #expect(recorder.starts == 0)
+        model.pipeline.dismissError()
+
+        // 4. External app works even when isTryDictationFocused == false.
+        model.isTryDictationFocused = false
+        activeSnapshot = ActiveAppSnapshot(app: externalApp, keyWindowTitle: nil, hasTextResponder: false)
+        #expect(model.resolveDictationTarget(snapshot: activeSnapshot)?.bundleID == "com.apple.TextEdit")
+
+        // 5. Try Dictation focused in Utter Settings -> starts recording, and losing focus mid-recording cancels!
+        activeSnapshot = ActiveAppSnapshot(app: utterApp, keyWindowTitle: AppModel.settingsWindowTitle, hasTextResponder: true)
+        model.isTryDictationFocused = true
+        model.pipeline.start()
+        #expect(recorder.starts == 1)
+        #expect(model.pipeline.state == .recording)
+
+        // Simulating user clicking into the API key field mid-recording cancels immediately.
+        model.isTryDictationFocused = false
+        #expect(model.pipeline.state == .idle)
+        #expect(recorder.cancels == 1)
+        #expect(!model.onboarding.didDictate)
+
+        // 6. Full practice dictation into Try Dictation completes, pastes, and marks didDictate + hasCompletedOnboarding!
+        model.isTryDictationFocused = true
+        model.pipeline.start()
+        #expect(model.pipeline.state == .recording)
+        model.pipeline.stop()
+        for _ in 0..<200 where !model.onboarding.didDictate {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(inserter.inserted == ["Hello from Try Dictation"])
+        #expect(model.onboarding.didDictate)
+        #expect(model.onboarding.hasCompletedOnboarding)
+        await model.shutdown()
+    }
+
+    @Test func permissionsSummaryAndAutoExpandHandleMissingRelaunchAndReadyStates() {
+        let allMissing = SettingsView.permissionsSummary(microphone: false, accessibility: false, inputMonitoring: false, tapAvailable: false)
+        #expect(!allMissing.isReady)
+        #expect(allMissing.title == "Action required (3 missing)")
+        #expect(allMissing.symbol == "exclamationmark.triangle.fill")
+
+        let oneMissing = SettingsView.permissionsSummary(microphone: true, accessibility: false, inputMonitoring: true, tapAvailable: false)
+        #expect(!oneMissing.isReady)
+        #expect(oneMissing.title == "Action required (1 missing)")
+
+        let needsRelaunch = SettingsView.permissionsSummary(microphone: true, accessibility: true, inputMonitoring: true, tapAvailable: false)
+        #expect(!needsRelaunch.isReady)
+        #expect(needsRelaunch.title == "Action required (reopen Utter)")
+
+        let ready = SettingsView.permissionsSummary(microphone: true, accessibility: true, inputMonitoring: true, tapAvailable: true)
+        #expect(ready.isReady)
+        #expect(ready.title == "All permissions granted")
+        #expect(ready.symbol == "checkmark.circle.fill")
+
+        #expect(SettingsView.shouldAutoExpandPermissions(permissionsReady: false, hasCompletedOnboarding: true, focusPermissions: false))
+        #expect(SettingsView.shouldAutoExpandPermissions(permissionsReady: true, hasCompletedOnboarding: false, focusPermissions: false))
+        #expect(SettingsView.shouldAutoExpandPermissions(permissionsReady: true, hasCompletedOnboarding: true, focusPermissions: true))
+        #expect(!SettingsView.shouldAutoExpandPermissions(permissionsReady: true, hasCompletedOnboarding: true, focusPermissions: false))
+    }
+
+    @Test func permissionRefreshDoesNotPresentOrReplaceSettings() async {
+        let presenter = TestSettingsPresenter()
+        let model = AppModel(settingsPresenter: presenter)
+        model.showSettings()
         #expect(presenter.shows == 1)
         model.permissions.refresh()
         #expect(presenter.shows == 1)
@@ -86,50 +274,50 @@ import Testing
     }
 
     @Test func activationUsesConditionalRecovery() async {
-        let presenter = TestSetupPresenter()
-        let model = AppModel(setupPresenter: presenter)
+        let presenter = TestSettingsPresenter()
+        let model = AppModel(settingsPresenter: presenter)
         NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
         #expect(presenter.conditionalRestores == 1)
         await model.shutdown()
     }
 
     @Test func microphoneCompletionUsesConditionalRecovery() async {
-        let presenter = TestSetupPresenter()
-        let model = AppModel(setupPresenter: presenter)
+        let presenter = TestSettingsPresenter()
+        let model = AppModel(settingsPresenter: presenter)
         model.permissions.onMicrophoneRequestCompleted?()
         #expect(presenter.permissionRestores == 1)
         await model.shutdown()
     }
 
-    @Test func setupRecoveryRespectsApplicationAndWindowFocus() {
+    @Test func settingsRecoveryRespectsApplicationAndWindowFocus() {
         let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 100, height: 100),
                               styleMask: [.titled], backing: .buffered, defer: false)
-        let focus = TestSetupWindowFocus()
-        SetupWindowPresenter.recoverIfNeeded(window: window, isOpen: true, focus: focus)
+        let focus = TestSettingsWindowFocus()
+        SettingsWindowPresenter.recoverIfNeeded(window: window, isOpen: true, focus: focus)
         #expect(focus.recoveries == 0)
         focus.isActive = true
         focus.hasOtherWindow = true
-        SetupWindowPresenter.recoverIfNeeded(window: window, isOpen: true, focus: focus)
+        SettingsWindowPresenter.recoverIfNeeded(window: window, isOpen: true, focus: focus)
         #expect(focus.recoveries == 0)
         focus.hasOtherWindow = false
-        SetupWindowPresenter.recoverIfNeeded(window: window, isOpen: false, focus: focus)
+        SettingsWindowPresenter.recoverIfNeeded(window: window, isOpen: false, focus: focus)
         #expect(focus.recoveries == 0)
-        SetupWindowPresenter.recoverIfNeeded(window: window, isOpen: true, focus: focus)
+        SettingsWindowPresenter.recoverIfNeeded(window: window, isOpen: true, focus: focus)
         #expect(focus.recoveries == 1)
     }
 
     @Test func permissionRecoveryDoesNotActivateInactiveApp() async {
         let policy = WindowActivationCoordinator(policy: TestActivationPolicy())
-        let focus = TestSetupWindowFocus()
-        let presenter = SetupWindowPresenter(policy: policy, focus: focus)
-        let model = AppModel(setupPresenter: presenter)
+        let focus = TestSettingsWindowFocus()
+        let presenter = SettingsWindowPresenter(policy: policy, focus: focus)
+        let model = AppModel(settingsPresenter: presenter)
         presenter.show(model: model)
         // Simulate the OS ordering out the still-open window after a prompt.
-        NSApp.windows.first { $0.title == "Utter Setup" }?.orderOut(nil)
+        NSApp.windows.first { $0.title == AppModel.settingsWindowTitle }?.orderOut(nil)
         presenter.restoreAfterPermission()
         #expect(focus.frontRegardless == 1)
         #expect(focus.recoveries == 0)
-        NSApp.windows.first { $0.title == "Utter Setup" }?.close()
+        NSApp.windows.first { $0.title == AppModel.settingsWindowTitle }?.close()
         await model.shutdown()
     }
 
@@ -142,9 +330,9 @@ import Testing
         let permissions = PermissionManager(system: system, defaults: defaults)
         let model = AppModel(permissions: permissions)
 
-        // Default test AppModel uses NoOpSetupWindowPresenter and does not install a live global event tap.
-        model.showSetup()
-        #expect(NSApp.windows.allSatisfy { !$0.isVisible || $0.title != "Utter Setup" })
+        // Default test AppModel uses NoOpSettingsWindowPresenter and does not install a live global event tap.
+        model.showSettings()
+        #expect(NSApp.windows.allSatisfy { !$0.isVisible || $0.title != AppModel.settingsWindowTitle })
         model.permissions.refresh()
         #expect(model.permissions.inputMonitoring)
         #expect(!model.permissions.tapAvailable)
@@ -184,10 +372,10 @@ import Testing
     @Test func activationPolicyTracksAllOpenWindows() {
         let policy = TestActivationPolicy()
         let coordinator = WindowActivationCoordinator(policy: policy)
-        coordinator.open("setup")
+        coordinator.open("settings")
         coordinator.open("history")
-        coordinator.open("setup")
-        coordinator.close("setup")
+        coordinator.open("settings")
+        coordinator.close("settings")
         #expect(policy.values == [true])
         coordinator.close("history")
         coordinator.close("history")
@@ -271,24 +459,72 @@ import Testing
 }
 
 @MainActor private final class IsolatedPermissionSystem: PermissionSystem {
+    var deferRelaunch = false
+    var pendingCompletion: (@MainActor (Bool) -> Void)?
     func accessibilityGranted() -> Bool { true }
     func inputMonitoringGranted() -> Bool { true }
     func requestAccessibility() {}
     func requestInputMonitoring() {}
     func open(_ url: URL) {}
-    func relaunch(setupStep: OnboardingState.Step) {}
+    func relaunch() {}
+    func relaunch(completion: @escaping @MainActor (Bool) -> Void) {
+        if deferRelaunch {
+            pendingCompletion = completion
+        } else {
+            completion(true)
+        }
+    }
 }
 
-@MainActor private final class TestSetupPresenter: SetupWindowPresenting {
+@MainActor private final class MockSettingsRecorder: AudioRecording {
+    var onBuffer: AudioBufferHandler?
+    var starts = 0
+    var stops = 0
+    var cancels = 0
+    func start() throws { starts += 1 }
+    func stop() throws -> URL {
+        stops += 1
+        return URL(fileURLWithPath: "/tmp/utter-try-dictation-\(UUID()).wav")
+    }
+    func cancel() { cancels += 1 }
+}
+
+@MainActor private final class MockSettingsTranscription: TranscriptionEngine {
+    func transcribe(audioURL: URL, hints: [String]?) async throws -> String {
+        "Hello from Try Dictation"
+    }
+}
+
+@MainActor private final class MockSettingsCleanup: CleanupEngine {
+    func clean(_ rawText: String, context: DictationContext) async throws -> String { rawText }
+}
+
+@MainActor private final class MockSettingsInserter: TextInserting {
+    var inserted: [String] = []
+    func insert(_ text: String, into app: DictationContext, onPaste: () -> Void) async throws {
+        inserted.append(text)
+        onPaste()
+    }
+}
+
+@MainActor private final class TestSettingsPresenter: SettingsWindowPresenting {
+    private(set) var isOpen = false
     var shows = 0
     var conditionalRestores = 0
     var permissionRestores = 0
-    func show(model: AppModel) { shows += 1 }
+    func show(model: AppModel) {
+        isOpen = true
+        shows += 1
+    }
+    func simulateClose(model: AppModel) {
+        isOpen = false
+        model.handleSettingsWindowWillClose()
+    }
     func restoreIfNeeded() { conditionalRestores += 1 }
     func restoreAfterPermission() { permissionRestores += 1 }
 }
 
-@MainActor private final class TestSetupWindowFocus: SetupWindowFocus {
+@MainActor private final class TestSettingsWindowFocus: SettingsWindowFocus {
     var isActive = false
     var hasOtherWindow = false
     var recoveries = 0

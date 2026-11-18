@@ -96,6 +96,10 @@ struct DictationCompleted: Equatable, Sendable {
         !isShuttingDown && (state == .idle || isError)
     }
 
+    var activeTargetBundleID: String? {
+        context?.bundleID
+    }
+
     var hasCancelableWork: Bool {
         switch state {
         case .recording, .transcribing, .cleaning:

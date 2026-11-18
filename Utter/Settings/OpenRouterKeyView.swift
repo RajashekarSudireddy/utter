@@ -15,6 +15,14 @@ struct OpenRouterKeyView: View {
         self.externalError = externalError
     }
 
+    @MainActor
+    static func commitKeyDraft(_ draft: inout String, to store: APIKeyStore) throws {
+        let normalized = APIKeyStore.normalize(draft)
+        guard !normalized.isEmpty else { return }
+        try store.save(normalized)
+        draft = ""
+    }
+
     private var keyBinding: Binding<String> {
         externalDraft ?? $internalDraft
     }

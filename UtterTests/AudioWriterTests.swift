@@ -118,7 +118,7 @@ struct AudioWriterTests {
         do {
             try deniedRecorder.start()
         } catch {
-            #expect(error.localizedDescription == "Allow Microphone access in Setup… before dictating.")
+            #expect(error.localizedDescription == "Allow Microphone access in Settings… before dictating.")
         }
 
         // Invalid 0-channel format fails before tap installation.

@@ -54,7 +54,7 @@ enum AppleSpeechAvailability: Equatable, Sendable {
         defer { reservations.endUsing(locale) }
         let transcriber = makeTranscriber(locale)
         guard await AssetInventory.status(forModules: [transcriber]) == .installed else {
-            throw UtterError.message("On-device speech assets are not installed. Download speech assets for your language in Setup or Settings, then try again.")
+            throw UtterError.message("On-device speech assets are not installed. Download speech assets for your language in Settings…, then try again.")
         }
         let analyzer = SpeechAnalyzer(modules: [transcriber], options: .init(priority: .high, modelRetention: .processLifetime))
         // Apple documents contextualStrings for DictationTranscriber only; use cleanup/replacements for hints.

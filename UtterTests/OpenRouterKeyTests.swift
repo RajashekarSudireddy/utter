@@ -61,27 +61,27 @@ struct OpenRouterKeyTests {
         }
     }
 
-    @MainActor @Test func setupContinueAutoSavesTypedDraftWithoutClobberingSavedKey() throws {
+    @MainActor @Test func commitKeyDraftAutoSavesTypedDraftWithoutClobberingSavedKey() throws {
         let storage = FakeAPIKeyStorage()
         storage.key = ""
         let store = APIKeyStore(storage: storage)
         #expect(!store.hasKey)
 
-        var draft = "  sk-or-v1-setup\nkey  "
-        try SetupView.commitKeyDraft(&draft, to: store)
+        var draft = "  sk-or-v1-draft\nkey  "
+        try OpenRouterKeyView.commitKeyDraft(&draft, to: store)
         #expect(draft.isEmpty)
-        #expect(try store.read() == "sk-or-v1-setupkey")
+        #expect(try store.read() == "sk-or-v1-draftkey")
         #expect(store.hasKey)
 
-        // Continuing again with an empty draft leaves the saved key untouched.
+        // Closing again with an empty draft leaves the saved key untouched.
         var emptyDraft = " \n "
-        try SetupView.commitKeyDraft(&emptyDraft, to: store)
-        #expect(try store.read() == "sk-or-v1-setupkey")
+        try OpenRouterKeyView.commitKeyDraft(&emptyDraft, to: store)
+        #expect(try store.read() == "sk-or-v1-draftkey")
 
-        // Save failure preserves the draft and throws so Setup does not silently discard it.
+        // Save failure preserves the draft and throws so it is not silently discarded.
         storage.failSave = true
         var failingDraft = "sk-or-v1-new"
-        #expect(throws: (any Error).self) { try SetupView.commitKeyDraft(&failingDraft, to: store) }
+        #expect(throws: (any Error).self) { try OpenRouterKeyView.commitKeyDraft(&failingDraft, to: store) }
         #expect(failingDraft == "sk-or-v1-new")
     }
 }

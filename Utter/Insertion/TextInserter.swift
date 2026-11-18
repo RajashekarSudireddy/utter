@@ -107,7 +107,7 @@ struct PasteboardSnapshot: Equatable {
     }
 
     func insert(_ text: String, into app: DictationContext, onPaste: () -> Void) async throws {
-        guard AXIsProcessTrusted() else { throw UtterError.message("Allow Accessibility access in Setup… to paste text.") }
+        guard AXIsProcessTrusted() else { throw UtterError.message("Allow Accessibility access in Settings… to paste text.") }
         guard let target = NSRunningApplication(processIdentifier: app.processID), !target.isTerminated else {
             throw UtterError.message("The original app has closed. Copy the transcript from Utter's menu.")
         }
