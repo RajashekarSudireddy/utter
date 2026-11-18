@@ -255,10 +255,13 @@ struct ActiveAppSnapshot: Sendable {
             )
         }
         let keyWindow = NSApp.keyWindow
+        let responder = keyWindow?.firstResponder
+        let isSecureField = responder is NSSecureTextField
+            || (responder as? NSTextView)?.delegate is NSSecureTextField
         return ActiveAppSnapshot(
             app: app,
             keyWindowTitle: keyWindow?.title,
-            hasTextResponder: keyWindow?.firstResponder is NSText
+            hasTextResponder: (responder is NSText) && !isSecureField
         )
     }
 

@@ -301,7 +301,7 @@ struct SettingsView: View {
                     withAnimation(.easeOut(duration: 0.2)) {
                         permissionsExpanded = true
                     }
-                } else if model.onboarding.hasCompletedOnboarding {
+                } else {
                     withAnimation(.easeOut(duration: 0.2)) {
                         permissionsExpanded = false
                     }
