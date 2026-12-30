@@ -3,12 +3,27 @@ import Foundation
 enum HotkeyPreset: String, CaseIterable, Identifiable, Sendable {
     case rightOption, rightCommand, fn, controlOption
     var id: String { rawValue }
-    var title: String {
+
+    private var presetCode: UInt8 {
         switch self {
-        case .rightOption: "Right Option"
-        case .rightCommand: "Right Command"
-        case .fn: "Fn"
-        case .controlOption: "Control + Option"
+        case .rightOption: 0
+        case .rightCommand: 1
+        case .fn: 2
+        case .controlOption: 3
+        }
+    }
+
+    var title: String {
+        let fallback: String
+        switch self {
+        case .rightOption: fallback = "Right Option"
+        case .rightCommand: fallback = "Right Command"
+        case .fn: fallback = "Fn"
+        case .controlOption: fallback = "Control + Option"
+        }
+        let code = presetCode
+        return UtterCoreBridge.callStringOrFallback(fallback: fallback, initialCapacity: 32) { outPtr, outLen, outHandle, outStatus in
+            utter_hotkey_preset_title(code, outPtr, outLen, outHandle, outStatus)
         }
     }
 }
@@ -17,70 +32,72 @@ enum HotkeyPreset: String, CaseIterable, Identifiable, Sendable {
 struct HotkeyGesture: Sendable {
     enum Action: Equatable, Sendable { case start, stop, cancel }
     enum Input: Sendable { case down, up, tick, escape, chord }
-    private(set) var isRecording = false
-    private(set) var isLocked = false
-    private var pressedAt: TimeInterval?
-    private var lastTap: TimeInterval?
-    private var consumedPress = false
+
+    private final class Handle: @unchecked Sendable {
+        let raw: UInt64
+
+        init() {
+            UtterCoreBridge.ensureThread()
+            raw = utter_hotkey_new()
+        }
+
+        deinit {
+            if raw != 0 {
+                UtterCoreBridge.ensureThread()
+                _ = utter_hotkey_free(raw)
+            }
+        }
+    }
+
+    private var handle: Handle
     let holdDelay: TimeInterval = 0.15
     let doubleTapDelay: TimeInterval = 0.35
 
+    init() {
+        handle = Handle()
+    }
+
+    var isRecording: Bool {
+        UtterCoreBridge.ensureThread()
+        return utter_hotkey_is_recording(handle.raw)
+    }
+
+    var isLocked: Bool {
+        UtterCoreBridge.ensureThread()
+        return utter_hotkey_is_locked(handle.raw)
+    }
+
     func remainingHoldDelay(at time: TimeInterval) -> TimeInterval? {
-        guard let pressedAt, !consumedPress, !isRecording else { return nil }
-        return holdDelay - (time - pressedAt)
+        UtterCoreBridge.ensureThread()
+        var delay: Double = 0
+        guard utter_hotkey_remaining_hold_delay(handle.raw, time, &delay) else { return nil }
+        return delay
+    }
+
+    mutating func reset() {
+        if !isKnownUniquelyReferenced(&handle) {
+            handle = Handle()
+            return
+        }
+        UtterCoreBridge.ensureThread()
+        _ = utter_hotkey_reset(handle.raw)
     }
 
     mutating func handle(_ input: Input, at time: TimeInterval) -> [Action] {
+        let code: UInt8
         switch input {
-        case .escape:
-            let active = isRecording
-            self = HotkeyGesture()
-            return active ? [.cancel] : []
-        case .chord:
-            guard !isLocked else { return [] }
-            if isRecording {
-                self = HotkeyGesture()
-                return [.cancel]
-            }
-            pressedAt = nil
-            lastTap = nil
-            consumedPress = false
-            return []
-        case .down:
-            guard pressedAt == nil else { return [] }
-            pressedAt = time
-            consumedPress = false
-            if isLocked {
-                isRecording = false
-                isLocked = false
-                consumedPress = true
-                lastTap = nil
-                return [.stop]
-            }
-            if let lastTap, time - lastTap <= doubleTapDelay {
-                isLocked = true
-                isRecording = true
-                self.lastTap = nil
-                return [.start]
-            }
-        case .tick:
-            if let pressedAt, !consumedPress, !isRecording, time - pressedAt >= holdDelay {
-                isRecording = true
-                lastTap = nil
-                return [.start]
-            }
-        case .up:
-            guard let pressedAt else { return [] }
-            self.pressedAt = nil
-            if consumedPress { consumedPress = false; return [] }
-            if isLocked { return [] }
-            if isRecording {
-                isRecording = false
-                return [.stop]
-            }
-            // A stalled timer must not turn a real hold into a double-tap candidate.
-            lastTap = time - pressedAt < holdDelay ? time : nil
+        case .down: code = 0
+        case .up: code = 1
+        case .tick: code = 2
+        case .escape: code = 3
+        case .chord: code = 4
         }
-        return []
+        UtterCoreBridge.ensureThread()
+        switch utter_hotkey_handle(handle.raw, code, time) {
+        case 1: return [.start]
+        case 2: return [.stop]
+        case 3: return [.cancel]
+        default: return []
+        }
     }
 }

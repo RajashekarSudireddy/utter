@@ -353,7 +353,6 @@ final class SpeechAudioConverter {
     private let converter: AVAudioConverter?
     private let output: AVAudioFormat
     private let fastFloatToInt16: Bool
-    private var scratch: [Float] = []
 
     init(input: AVAudioFormat, output: AVAudioFormat) throws {
         self.output = output
@@ -382,15 +381,8 @@ final class SpeechAudioConverter {
                 throw UtterError.message("Could not allocate Apple speech audio.")
             }
             result.frameLength = buffer.frameLength
-            var low: Float = -1.0
-            var high: Float = 1.0
-            var scale: Float = 32767.0
-            if scratch.count < count {
-                scratch = [Float](repeating: 0, count: count)
-            }
-            vDSP_vclip(src, 1, &low, &high, &scratch, 1, vDSP_Length(count))
-            vDSP_vsmul(scratch, 1, &scale, &scratch, 1, vDSP_Length(count))
-            vDSP_vfixr16(scratch, 1, dst, 1, vDSP_Length(count))
+            UtterCoreBridge.ensureThread()
+            _ = utter_audio_float32_to_int16(src, count, dst, count)
             return [result]
         }
         guard let converter else {
