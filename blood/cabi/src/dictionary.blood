@@ -1,0 +1,81 @@
+namespace utter_core
+
+@export("utter_dictionary_bounded_hints")
+pub fn dictionary_bounded_hints(
+    encoded_terms: [u8],
+    mut out: [u8],
+    mut out_handle: u64,
+    mut out_status: i32,
+) -> i64 {
+    let .Some(terms) = decode_str_list(encoded_terms) else {
+        return write_empty(STATUS_ERR_INVALID_INPUT, mut out_handle, mut out_status)
+    }
+    let bounded: Vec<str> = utter_dictionary.bounded_hints(terms)
+    let encoded: Vec<u8> = encode_str_list(bounded)
+    write_vec_result(move encoded, STATUS_OK, mut out, mut out_handle, mut out_status)
+}
+
+@export("utter_dictionary_compile")
+pub fn dictionary_compile(encoded_rules: [u8]) -> u64 {
+    let .Some(rules) = decode_rule_pairs(encoded_rules) else {
+        return 0u64
+    }
+    let compiled: utter_dictionary.CompiledReplacer = utter_dictionary.CompiledReplacer.compile(rules)
+    match std.hot.try_box_new_shared(move compiled) {
+        .Ok(h) => h,
+        .Err(_) => 0u64,
+    }
+}
+
+@export("utter_dictionary_free")
+pub fn dictionary_free(handle: u64) -> bool {
+    std.hot.try_box_drop<utter_dictionary.CompiledReplacer>(handle)
+}
+
+@export("utter_dictionary_is_empty")
+pub fn dictionary_is_empty(handle: u64) -> bool {
+    let res: Option<bool> = std.hot.try_with_box<utter_dictionary.CompiledReplacer, bool>(handle) { c => c.is_empty() }
+    match res {
+        .Some(v) => v,
+        .None => true,
+    }
+}
+
+@export("utter_dictionary_replace")
+pub fn dictionary_replace(
+    handle: u64,
+    text: [u8],
+    mut out: [u8],
+    mut out_handle: u64,
+    mut out_status: i32,
+) -> i64 {
+    let res: Option<Option<str>> = std.hot.try_with_box<utter_dictionary.CompiledReplacer, Option<str>>(handle) { c =>
+        match decode_utf8(text) {
+            .Some(s) => .Some(c.replace(s)),
+            .None => .None,
+        }
+    }
+    match res {
+        .None => write_empty(STATUS_ERR_INVALID_HANDLE, mut out_handle, mut out_status),
+        .Some(.None) => write_empty(STATUS_ERR_INVALID_INPUT, mut out_handle, mut out_status),
+        .Some(.Some(replaced)) => write_result(replaced, STATUS_OK, mut out, mut out_handle, mut out_status),
+    }
+}
+
+@export("utter_dictionary_replace_oneshot")
+pub fn dictionary_replace_oneshot(
+    encoded_rules: [u8],
+    text: [u8],
+    mut out: [u8],
+    mut out_handle: u64,
+    mut out_status: i32,
+) -> i64 {
+    let .Some(rules) = decode_rule_pairs(encoded_rules) else {
+        return write_empty(STATUS_ERR_INVALID_INPUT, mut out_handle, mut out_status)
+    }
+    let .Some(text_str) = decode_utf8(text) else {
+        return write_empty(STATUS_ERR_INVALID_INPUT, mut out_handle, mut out_status)
+    }
+    let replaced: str = utter_dictionary.replace(text_str, rules)
+    write_result(replaced, STATUS_OK, mut out, mut out_handle, mut out_status)
+}

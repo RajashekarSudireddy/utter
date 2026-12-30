@@ -1,0 +1,278 @@
+namespace utter_core
+
+pub const STATUS_OK: i32 = 0i32
+pub const STATUS_ERR_MESSAGE: i32 = 1i32
+pub const STATUS_ERR_PERMANENT: i32 = 2i32
+pub const STATUS_ERR_TIMEOUT: i32 = 3i32
+pub const STATUS_ERR_INVALID_HANDLE: i32 = 4i32
+pub const STATUS_ERR_INVALID_INPUT: i32 = 5i32
+pub const STATUS_NONE: i32 = 6i32
+
+@export("utter_core_version")
+pub fn version() -> u32 {
+    1u32
+}
+
+priv fn buf_len_inner(handle: u64) -> u64 {
+    let res: Option<u64> = std.hot.try_with_box<Vec<u8>, u64>(handle) { v => v.len() }
+    match res {
+        .Some(n) => n,
+        .None => 0u64,
+    }
+}
+
+priv fn buf_copy_inner(handle: u64, mut dst: [u8]) -> u64 {
+    let taken: Option<Vec<u8>> = std.hot.try_box_take<Vec<u8>>(handle)
+    let .Some(v) = move taken else {
+        return 0u64
+    }
+    let copied: u64 = if dst.len() == 0u64 || v.len() == 0u64 {
+        0u64
+    } else {
+        std.slice.copy_bytes(mut dst, v)
+    }
+    let _ = std.hot.try_box_put<Vec<u8>>(handle, move v)
+    copied
+}
+
+priv fn buf_free_inner(handle: u64) -> bool {
+    std.hot.try_box_drop<Vec<u8>>(handle)
+}
+
+@export("utter_buf_len")
+pub fn buf_len(handle: u64) -> u64 {
+    buf_len_inner(handle)
+}
+
+@export("utter_buf_copy")
+pub fn buf_copy(handle: u64, mut dst: [u8]) -> u64 {
+    buf_copy_inner(handle, mut dst)
+}
+
+@export("utter_buf_free")
+pub fn buf_free(handle: u64) -> bool {
+    buf_free_inner(handle)
+}
+
+/// Writes `bytes` into `out` when it fits, or boxes a shared `Vec<u8>` handle on overflow.
+pub fn write_result(
+    bytes: [u8],
+    status: i32,
+    mut out: [u8],
+    mut out_handle: u64,
+    mut out_status: i32,
+) -> i64 {
+    out_status = status
+    let len: u64 = bytes.len()
+    if len <= out.len() {
+        if len > 0u64 {
+            let _ = std.slice.copy_bytes(mut out, bytes)
+        }
+        out_handle = 0u64
+        return len.to_i64()
+    }
+    match std.hot.try_box_new_shared(bytes.to_vec()) {
+        .Ok(h) => {
+            out_handle = h
+            -1i64
+        }
+        .Err(_) => {
+            out_status = STATUS_ERR_MESSAGE
+            out_handle = 0u64
+            0i64
+        }
+    }
+}
+
+/// Owned-vector fast path of `write_result` avoiding an extra copy on overflow.
+pub fn write_vec_result(
+    move bytes: Vec<u8>,
+    status: i32,
+    mut out: [u8],
+    mut out_handle: u64,
+    mut out_status: i32,
+) -> i64 {
+    out_status = status
+    let len: u64 = bytes.len()
+    if len <= out.len() {
+        if len > 0u64 {
+            let _ = std.slice.copy_bytes(mut out, bytes)
+        }
+        out_handle = 0u64
+        return len.to_i64()
+    }
+    match std.hot.try_box_new_shared(move bytes) {
+        .Ok(h) => {
+            out_handle = h
+            -1i64
+        }
+        .Err(_) => {
+            out_status = STATUS_ERR_MESSAGE
+            out_handle = 0u64
+            0i64
+        }
+    }
+}
+
+/// Sets `out_status` and clears `out_handle` without copying payload bytes.
+pub fn write_empty(status: i32, mut out_handle: u64, mut out_status: i32) -> i64 {
+    out_status = status
+    out_handle = 0u64
+    0i64
+}
+
+/// Validates and decodes UTF-8 bytes into an owned `str`.
+pub fn decode_utf8(bytes: [u8]) -> Option<str> {
+    try {
+        .Some(std.text.from_utf8_slice(bytes)?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+}
+
+/// Encodes `u32_le count`, then `count` x (`u32_le byte_len`, raw UTF-8 bytes).
+pub fn encode_str_list(items: [str]) -> Vec<u8> {
+    let total: u64 = 4u64
+    for s in items {
+        total += 4u64 + s.len()
+    }
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(total)
+    buf.push_u32_le(items.len().to_u32())
+    for s in items {
+        buf.push_u32_le(s.len().to_u32())
+        buf.push_str(s)
+    }
+    std.bytes.Bytes.into_vec(move buf)
+}
+
+/// Decodes `u32_le count`, then `count` x (`u32_le byte_len`, raw UTF-8 bytes).
+/// Accepts empty `[u8]` as an empty list; rejects truncated, malformed UTF-8, or trailing bytes.
+pub fn decode_str_list(data: [u8]) -> Option<Vec<str>> {
+    if data.is_empty() {
+        return .Some(Vec.new<str>())
+    }
+    let r: std.bytes.Reader = std.bytes.Reader.new(data)
+    let .Some(count_u32) = r.u32_le() else { return .None }
+    let count: u64 = count_u32.to_u64()
+    if count > r.remaining() / 4u64 {
+        return .None
+    }
+    let out: Vec<str> = Vec.with_capacity(count)
+    for _ in 0u64..count {
+        let .Some(len_u32) = r.u32_le() else { return .None }
+        let .Some(raw) = r.take(len_u32.to_u64()) else { return .None }
+        let .Some(s) = decode_utf8(raw) else { return .None }
+        out.push(move s)
+    }
+    if !r.is_empty() {
+        return .None
+    }
+    .Some(move out)
+}
+
+/// Encodes `u32_le count`, then `count` x (`u32_le byte_len`, raw bytes).
+pub fn encode_bytes_list(items: [Vec<u8>]) -> Vec<u8> {
+    let total: u64 = 4u64
+    for item in items {
+        total += 4u64 + item.len()
+    }
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(total)
+    buf.push_u32_le(items.len().to_u32())
+    for item in items {
+        buf.push_u32_le(item.len().to_u32())
+        buf.push_bytes(item)
+    }
+    std.bytes.Bytes.into_vec(move buf)
+}
+
+/// Decodes `u32_le count`, then `count` x (`u32_le term_len`, term bytes, `u32_le repl_len`, repl bytes).
+pub fn decode_rule_pairs(data: [u8]) -> Option<Vec<utter_dictionary.Rule>> {
+    if data.is_empty() {
+        return .Some(Vec.new<utter_dictionary.Rule>())
+    }
+    let r: std.bytes.Reader = std.bytes.Reader.new(data)
+    let .Some(count_u32) = r.u32_le() else { return .None }
+    let count: u64 = count_u32.to_u64()
+    if count > r.remaining() / 8u64 {
+        return .None
+    }
+    let out: Vec<utter_dictionary.Rule> = Vec.with_capacity(count)
+    for _ in 0u64..count {
+        let .Some(term_len) = r.u32_le() else { return .None }
+        let .Some(term_raw) = r.take(term_len.to_u64()) else { return .None }
+        let .Some(term) = decode_utf8(term_raw) else { return .None }
+        let .Some(repl_len) = r.u32_le() else { return .None }
+        let .Some(repl_raw) = r.take(repl_len.to_u64()) else { return .None }
+        let .Some(replacement) = decode_utf8(repl_raw) else { return .None }
+        out.push(utter_dictionary.Rule { term: move term, replacement: move replacement })
+    }
+    if !r.is_empty() {
+        return .None
+    }
+    .Some(move out)
+}
+
+/// Decodes `u32_le count`, then `count` x (`u32_le bundle_len`, bundle bytes, `u8 preset_code`).
+pub fn decode_tone_overrides(data: [u8]) -> Option<Vec<utter_cleanup.ToneOverride>> {
+    if data.is_empty() {
+        return .Some(Vec.new<utter_cleanup.ToneOverride>())
+    }
+    let r: std.bytes.Reader = std.bytes.Reader.new(data)
+    let .Some(count_u32) = r.u32_le() else { return .None }
+    let count: u64 = count_u32.to_u64()
+    if count > r.remaining() / 5u64 {
+        return .None
+    }
+    let out: Vec<utter_cleanup.ToneOverride> = Vec.with_capacity(count)
+    for _ in 0u64..count {
+        let .Some(bundle_len) = r.u32_le() else { return .None }
+        let .Some(bundle_raw) = r.take(bundle_len.to_u64()) else { return .None }
+        let .Some(bundle_id) = decode_utf8(bundle_raw) else { return .None }
+        let .Some(code) = r.u8() else { return .None }
+        let .Some(preset) = tone_from_code(code) else { return .None }
+        out.push(utter_cleanup.ToneOverride { bundle_id: move bundle_id, preset })
+    }
+    if !r.is_empty() {
+        return .None
+    }
+    .Some(move out)
+}
+
+/// Encodes `u32_le count`, then `count` x (`u32_le id_len`, id bytes, `u32_le name_len`, name bytes).
+pub fn encode_stt_models(models: [utter_openrouter.SttModel]) -> Vec<u8> {
+    let total: u64 = 4u64
+    for m in models {
+        total += 8u64 + m.id.len() + m.name.len()
+    }
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(total)
+    buf.push_u32_le(models.len().to_u32())
+    for m in models {
+        buf.push_u32_le(m.id.len().to_u32())
+        buf.push_str(m.id)
+        buf.push_u32_le(m.name.len().to_u32())
+        buf.push_str(m.name)
+    }
+    std.bytes.Bytes.into_vec(move buf)
+}
+
+/// Encodes `u32_le count`, then `count` x (`u32_le id_len`, id, `u32_le name_len`, name, `u8 flags`).
+/// `flags`: bit 0 = mandatory, bit 1 = default_enabled, bit 2 = supports_reasoning_param.
+pub fn encode_cleanup_models(models: [utter_openrouter.RawCleanupModel]) -> Vec<u8> {
+    let total: u64 = 4u64
+    for m in models {
+        total += 9u64 + m.id.len() + m.name.len()
+    }
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(total)
+    buf.push_u32_le(models.len().to_u32())
+    for m in models {
+        buf.push_u32_le(m.id.len().to_u32())
+        buf.push_str(m.id)
+        buf.push_u32_le(m.name.len().to_u32())
+        buf.push_str(m.name)
+        let flags: u8 = (if m.reasoning_mandatory { 1u8 } else { 0u8 })
+            | (if m.reasoning_default_enabled { 2u8 } else { 0u8 })
+            | (if m.supports_reasoning_param { 4u8 } else { 0u8 })
+        buf.push_byte(flags)
+    }
+    std.bytes.Bytes.into_vec(move buf)
+}

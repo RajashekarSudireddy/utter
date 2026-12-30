@@ -1,0 +1,94 @@
+namespace utter_core
+
+@export("utter_audio_float32_to_int16")
+pub fn audio_float32_to_int16(input: [f32], mut out: [i16]) -> u64 {
+    let n: u64 = if input.len() < out.len() { input.len() } else { out.len() }
+    if n > 0u64 {
+        utter_audio.float32_to_int16_clamped(input[0u64..n], mut out[0u64..n])
+    }
+    n
+}
+
+@export("utter_audio_rms_f32")
+pub fn audio_rms_f32(samples: [f32]) -> f32 {
+    utter_audio.compute_rms_f32(samples)
+}
+
+@export("utter_audio_meter_level_f32")
+pub fn audio_meter_level_f32(samples: [f32]) -> f32 {
+    utter_audio.compute_meter_level(samples)
+}
+
+@export("utter_audio_encode_pcm16_wav")
+pub fn audio_encode_pcm16_wav(
+    samples: [i16],
+    sample_rate: u32,
+    mut out: [u8],
+    mut out_handle: u64,
+    mut out_status: i32,
+) -> i64 {
+    let wav: Vec<u8> = utter_audio.encode_pcm16_wav(samples, sample_rate)
+    write_vec_result(move wav, STATUS_OK, mut out, mut out_handle, mut out_status)
+}
+
+@export("utter_audio_chunker_new")
+pub fn audio_chunker_new() -> u64 {
+    match std.hot.try_box_new_shared(utter_audio.CloudAudioChunker.new()) {
+        .Ok(h) => h,
+        .Err(_) => 0u64,
+    }
+}
+
+@export("utter_audio_chunker_free")
+pub fn audio_chunker_free(handle: u64) -> bool {
+    std.hot.try_box_drop<utter_audio.CloudAudioChunker>(handle)
+}
+
+@export("utter_audio_chunker_append")
+pub fn audio_chunker_append(
+    handle: u64,
+    samples: [f32],
+    mut out: [u8],
+    mut out_handle: u64,
+    mut out_status: i32,
+) -> i64 {
+    let res: Option<Vec<u8>> = std.hot.try_with_box_mut<utter_audio.CloudAudioChunker, Vec<u8>>(handle) { mut c =>
+        let chunks: Vec<Vec<u8>> = c.append(samples)
+        encode_bytes_list(chunks)
+    }
+    match move res {
+        .None => write_empty(STATUS_ERR_INVALID_HANDLE, mut out_handle, mut out_status),
+        .Some(encoded) => write_vec_result(move encoded, STATUS_OK, mut out, mut out_handle, mut out_status),
+    }
+}
+
+@export("utter_audio_chunker_finish")
+pub fn audio_chunker_finish(
+    handle: u64,
+    mut out: [u8],
+    mut out_handle: u64,
+    mut out_status: i32,
+) -> i64 {
+    let res: Option<Option<Vec<u8>>> = std.hot.try_with_box_mut<utter_audio.CloudAudioChunker, Option<Vec<u8>>>(handle) { mut c =>
+        c.finish()
+    }
+    match move res {
+        .None => write_empty(STATUS_ERR_INVALID_HANDLE, mut out_handle, mut out_status),
+        .Some(.None) => write_empty(STATUS_NONE, mut out_handle, mut out_status),
+        .Some(.Some(wav)) => write_vec_result(move wav, STATUS_OK, mut out, mut out_handle, mut out_status),
+    }
+}
+
+@export("utter_audio_join_transcripts")
+pub fn audio_join_transcripts(
+    encoded_transcripts: [u8],
+    mut out: [u8],
+    mut out_handle: u64,
+    mut out_status: i32,
+) -> i64 {
+    let .Some(transcripts) = decode_str_list(encoded_transcripts) else {
+        return write_empty(STATUS_ERR_INVALID_INPUT, mut out_handle, mut out_status)
+    }
+    let joined: str = utter_audio.join_chunk_transcripts(transcripts)
+    write_result(joined, STATUS_OK, mut out, mut out_handle, mut out_status)
+}

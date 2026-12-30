@@ -1,0 +1,1101 @@
+namespace utter_core
+
+// ---------------------------------------------------------------------------
+// Test helpers for C ABI buffer reading & binary framing
+// ---------------------------------------------------------------------------
+
+priv fn read_cabi_bytes(ret: i64, out: [u8], handle: u64) -> Vec<u8> {
+    if ret >= 0i64 {
+        assert handle == 0u64
+        let n: u64 = ret.to_u64()
+        let v: Vec<u8> = Vec.with_capacity(n)
+        for i in 0u64..n {
+            v.push(out[i])
+        }
+        return v
+    }
+    assert ret == -1i64
+    assert handle != 0u64
+    let len: u64 = buf_len_inner(handle)
+    let dst: Vec<u8> = Vec.filled(len, 0u8)
+    let copied: u64 = buf_copy_inner(handle, mut dst.slice_mut(0u64, len))
+    assert copied == len
+    assert buf_free_inner(handle)
+    assert !buf_free_inner(handle)
+    dst
+}
+
+priv fn read_cabi_str(ret: i64, out: [u8], handle: u64) -> str {
+    let bytes: Vec<u8> = read_cabi_bytes(ret, out, handle)
+    let .Some(s) = decode_utf8(bytes) else {
+        assert false
+        return ""
+    }
+    s
+}
+
+priv fn encode_rules_for_test(rules: [(str, str)]) -> Vec<u8> {
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    buf.push_u32_le(rules.len().to_u32())
+    for pair in rules {
+        let (term, repl) = pair
+        buf.push_u32_le(term.len().to_u32())
+        buf.push_str(term)
+        buf.push_u32_le(repl.len().to_u32())
+        buf.push_str(repl)
+    }
+    std.bytes.Bytes.into_vec(move buf)
+}
+
+priv fn encode_overrides_for_test(items: [(str, u8)]) -> Vec<u8> {
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    buf.push_u32_le(items.len().to_u32())
+    for pair in items {
+        let (bundle, code) = pair
+        buf.push_u32_le(bundle.len().to_u32())
+        buf.push_str(bundle)
+        buf.push_byte(code)
+    }
+    std.bytes.Bytes.into_vec(move buf)
+}
+
+priv fn decode_bytes_list_for_test(data: [u8]) -> Option<Vec<Vec<u8>>> {
+    let r: std.bytes.Reader = std.bytes.Reader.new(data)
+    let .Some(count_u32) = r.u32_le() else { return .None }
+    let count: u64 = count_u32.to_u64()
+    let out: Vec<Vec<u8>> = Vec.with_capacity(count)
+    for _ in 0u64..count {
+        let .Some(len_u32) = r.u32_le() else { return .None }
+        let .Some(chunk) = r.take(len_u32.to_u64()) else { return .None }
+        out.push(chunk.to_vec())
+    }
+    if !r.is_empty() {
+        return .None
+    }
+    .Some(move out)
+}
+
+priv fn approx_f64(a: f64, b: f64, eps: f64) -> bool {
+    let diff: f64 = if a >= b { a - b } else { b - a }
+    diff <= eps
+}
+
+priv fn approx_f32(a: f32, b: f32, eps: f32) -> bool {
+    let diff: f32 = if a >= b { a - b } else { b - a }
+    diff <= eps
+}
+
+// ---------------------------------------------------------------------------
+// 1. Version, uniform buffer/status, overflow handles, and framing helpers
+// ---------------------------------------------------------------------------
+
+test "utter_core_version returns 1" {
+    assert version() == 1u32
+}
+
+test "write_result inline fast-path and exact-fit boundary" {
+    let out: Vec<u8> = Vec.filled(5u64, 0u8)
+    let handle: u64 = 999u64
+    let status: i32 = -1i32
+
+    let ret: i64 = write_result("hello", STATUS_OK, mut out.slice_mut(0u64, 5u64), mut handle, mut status)
+    assert ret == 5i64
+    assert status == STATUS_OK
+    assert handle == 0u64
+    assert read_cabi_str(ret, out, handle) == "hello"
+
+    // Empty payload fits even in a 0-length output buffer.
+    let empty_out: Vec<u8> = Vec.new<u8>()
+    let ret2: i64 = write_result("", STATUS_NONE, mut empty_out.slice_mut(0u64, 0u64), mut handle, mut status)
+    assert ret2 == 0i64
+    assert status == STATUS_NONE
+    assert handle == 0u64
+}
+
+test "write_result overflow path exercises utter_buf_len, partial/full utter_buf_copy, utter_buf_free, and invalid handles" {
+    let small: Vec<u8> = Vec.filled(4u64, 0u8)
+    let handle: u64 = 0u64
+    let status: i32 = -1i32
+
+    let ret: i64 = write_result("hello world!", STATUS_OK, mut small.slice_mut(0u64, 4u64), mut handle, mut status)
+    assert ret == -1i64
+    assert status == STATUS_OK
+    assert handle != 0u64
+    assert buf_len(handle) == 12u64
+
+    // Partial copy does not consume or corrupt the handle.
+    let part: Vec<u8> = Vec.filled(5u64, 0u8)
+    assert buf_copy(handle, mut part.slice_mut(0u64, 5u64)) == 5u64
+    assert decode_utf8(part) == .Some("hello")
+    assert buf_len(handle) == 12u64
+
+    // Empty destination copies 0 bytes safely.
+    let zero_dst: Vec<u8> = Vec.new<u8>()
+    assert buf_copy(handle, mut zero_dst.slice_mut(0u64, 0u64)) == 0u64
+
+    // Full copy into oversized buffer returns exact payload length.
+    let full: Vec<u8> = Vec.filled(20u64, 0u8)
+    assert buf_copy(handle, mut full.slice_mut(0u64, 20u64)) == 12u64
+    assert decode_utf8(full.slice(0u64, 12u64)) == .Some("hello world!")
+
+    // Freeing succeeds once, then handle becomes invalid.
+    assert buf_free(handle)
+    assert !buf_free(handle)
+    assert buf_len(handle) == 0u64
+    assert buf_copy(handle, mut full.slice_mut(0u64, 20u64)) == 0u64
+
+    // Zero handle and wrong-type handle fail safely.
+    assert buf_len(0u64) == 0u64
+    assert buf_copy(0u64, mut full.slice_mut(0u64, 20u64)) == 0u64
+    assert !buf_free(0u64)
+
+    let hk: u64 = hotkey_new()
+    assert hk != 0u64
+    assert buf_len(hk) == 0u64
+    assert buf_copy(hk, mut full.slice_mut(0u64, 20u64)) == 0u64
+    assert !buf_free(hk)
+    assert hotkey_free(hk)
+}
+
+test "binary framing helpers round-trip valid data and reject malformed frames" {
+    let empty_list: Vec<str> = Vec.new<str>()
+    let enc_empty: Vec<u8> = encode_str_list(empty_list)
+    assert enc_empty == [0u8, 0u8, 0u8, 0u8]
+    assert decode_str_list(enc_empty) == .Some(Vec.new<str>())
+    assert decode_str_list(Vec.new<u8>()) == .Some(Vec.new<str>())
+
+    let items: Vec<str> = ["Utter", "", "అందరికీ"]
+    let enc: Vec<u8> = encode_str_list(items)
+    assert decode_str_list(enc) == .Some(items)
+
+    // Malformed str_list cases: truncated header, huge count, truncated item, trailing byte, bad UTF-8.
+    assert decode_str_list([1u8, 0u8]) is .None
+    assert decode_str_list([0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8]) is .None
+    assert decode_str_list([1u8, 0u8, 0u8, 0u8]) is .None
+    assert decode_str_list([1u8, 0u8, 0u8, 0u8, 5u8, 0u8, 0u8, 0u8, 65u8]) is .None
+    assert decode_str_list([0u8, 0u8, 0u8, 0u8, 99u8]) is .None
+    assert decode_str_list([1u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0xFFu8]) is .None
+
+    // Malformed rule_pairs and tone_overrides.
+    assert decode_rule_pairs([1u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 65u8]) is .None
+    assert decode_rule_pairs([0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8]) is .None
+    let bad_preset: Vec<u8> = encode_overrides_for_test([("com.example.app", 9u8)])
+    assert decode_tone_overrides(bad_preset) is .None
+    assert decode_tone_overrides([0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8]) is .None
+}
+
+// ---------------------------------------------------------------------------
+// 2. Hotkey C ABI (8 functions)
+// ---------------------------------------------------------------------------
+
+test "utter_hotkey_* lifecycle, hold, double-tap lock, reset, escape, chord, and invalid handles" {
+    let h: u64 = hotkey_new()
+    assert h != 0u64
+    assert !hotkey_is_recording(h)
+    assert !hotkey_is_locked(h)
+
+    let delay: f64 = -1.0
+    assert !hotkey_remaining_hold_delay(h, 0.0, mut delay)
+    assert delay == 0.0
+
+    // Down -> remaining hold delay -> Tick starts recording -> Up stops recording.
+    assert hotkey_handle(h, 0u8, 1.0) == 0u8
+    assert hotkey_remaining_hold_delay(h, 1.05, mut delay)
+    assert approx_f64(delay, 0.10, 0.0001)
+    assert hotkey_handle(h, 2u8, 1.16) == 1u8
+    assert hotkey_is_recording(h)
+    assert !hotkey_is_locked(h)
+    assert !hotkey_remaining_hold_delay(h, 1.2, mut delay)
+    assert hotkey_handle(h, 1u8, 1.5) == 2u8
+    assert !hotkey_is_recording(h)
+
+    // Double-tap locks recording; Chord ignored while locked; reset clears locked state.
+    assert hotkey_handle(h, 0u8, 2.0) == 0u8
+    assert hotkey_handle(h, 1u8, 2.05) == 0u8
+    assert hotkey_handle(h, 0u8, 2.20) == 1u8
+    assert hotkey_handle(h, 1u8, 2.25) == 0u8
+    assert hotkey_is_recording(h)
+    assert hotkey_is_locked(h)
+    assert hotkey_handle(h, 4u8, 2.30) == 0u8
+    assert hotkey_is_locked(h)
+
+    assert hotkey_reset(h)
+    assert !hotkey_is_recording(h)
+    assert !hotkey_is_locked(h)
+    assert !hotkey_remaining_hold_delay(h, 2.35, mut delay)
+
+    // Escape cancels active recording; invalid input code returns 0 without crashing.
+    assert hotkey_handle(h, 0u8, 3.0) == 0u8
+    assert hotkey_handle(h, 2u8, 3.2) == 1u8
+    assert hotkey_handle(h, 99u8, 3.25) == 0u8
+    assert hotkey_handle(h, 3u8, 3.3) == 3u8
+    assert !hotkey_is_recording(h)
+
+    assert hotkey_free(h)
+    assert !hotkey_free(h)
+    assert !hotkey_reset(h)
+    assert !hotkey_is_recording(h)
+    assert !hotkey_is_locked(h)
+    assert !hotkey_remaining_hold_delay(h, 4.0, mut delay)
+    assert hotkey_handle(h, 0u8, 4.0) == 0u8
+}
+
+test "utter_hotkey_preset_title inline, overflow, and invalid preset" {
+    let out: Vec<u8> = Vec.filled(64u64, 0u8)
+    let handle: u64 = 0u64
+    let status: i32 = -1i32
+
+    let r0: i64 = hotkey_preset_title(0u8, mut out.slice_mut(0u64, 64u64), mut handle, mut status)
+    assert status == STATUS_OK && read_cabi_str(r0, out, handle) == "Right Option"
+
+    let r1: i64 = hotkey_preset_title(1u8, mut out.slice_mut(0u64, 64u64), mut handle, mut status)
+    assert status == STATUS_OK && read_cabi_str(r1, out, handle) == "Right Command"
+
+    let r2: i64 = hotkey_preset_title(2u8, mut out.slice_mut(0u64, 64u64), mut handle, mut status)
+    assert status == STATUS_OK && read_cabi_str(r2, out, handle) == "Fn"
+
+    // Overflow buffer test on preset 3 ("Control + Option").
+    let tiny: Vec<u8> = Vec.filled(4u64, 0u8)
+    let r3: i64 = hotkey_preset_title(3u8, mut tiny.slice_mut(0u64, 4u64), mut handle, mut status)
+    assert r3 == -1i64 && status == STATUS_OK
+    assert read_cabi_str(r3, tiny, handle) == "Control + Option"
+
+    // Invalid preset code -> STATUS_ERR_INVALID_INPUT.
+    let r_bad: i64 = hotkey_preset_title(4u8, mut out.slice_mut(0u64, 64u64), mut handle, mut status)
+    assert r_bad == 0i64 && handle == 0u64 && status == STATUS_ERR_INVALID_INPUT
+}
+
+// ---------------------------------------------------------------------------
+// 3. Dictionary C ABI (6 functions)
+// ---------------------------------------------------------------------------
+
+test "utter_dictionary_bounded_hints inline, overflow, and invalid framing" {
+    let encoded: Vec<u8> = encode_str_list(["  Utter  ", "utter", "SwiftData", "   "])
+    let out: Vec<u8> = Vec.filled(128u64, 0u8)
+    let handle: u64 = 0u64
+    let status: i32 = -1i32
+
+    let r: i64 = dictionary_bounded_hints(encoded, mut out.slice_mut(0u64, 128u64), mut handle, mut status)
+    assert status == STATUS_OK && r > 0i64
+    let res_bytes: Vec<u8> = read_cabi_bytes(r, out, handle)
+    assert decode_str_list(res_bytes) == .Some(["Utter", "SwiftData"])
+
+    // Overflow path.
+    let tiny: Vec<u8> = Vec.filled(2u64, 0u8)
+    let r_ov: i64 = dictionary_bounded_hints(encoded, mut tiny.slice_mut(0u64, 2u64), mut handle, mut status)
+    assert r_ov == -1i64 && status == STATUS_OK
+    assert decode_str_list(read_cabi_bytes(r_ov, tiny, handle)) == .Some(["Utter", "SwiftData"])
+
+    // Malformed input.
+    let r_bad: i64 = dictionary_bounded_hints([1u8, 0u8], mut out.slice_mut(0u64, 128u64), mut handle, mut status)
+    assert r_bad == 0i64 && handle == 0u64 && status == STATUS_ERR_INVALID_INPUT
+}
+
+test "utter_dictionary_compile, is_empty, replace, free, and replace_oneshot" {
+    // Malformed rule framing returns 0 handle.
+    assert dictionary_compile([1u8, 0u8]) == 0u64
+    assert dictionary_is_empty(0u64)
+
+    let empty_handle: u64 = dictionary_compile(Vec.new<u8>())
+    assert empty_handle != 0u64
+    assert dictionary_is_empty(empty_handle)
+    assert dictionary_free(empty_handle)
+
+    let rules_bin: Vec<u8> = encode_rules_for_test([
+        ("utter", "Utter"),
+        ("swift data", "SwiftData"),
+    ])
+    let h: u64 = dictionary_compile(rules_bin)
+    assert h != 0u64
+    assert !dictionary_is_empty(h)
+
+    let out: Vec<u8> = Vec.filled(128u64, 0u8)
+    let handle: u64 = 0u64
+    let status: i32 = -1i32
+
+    let r1: i64 = dictionary_replace(
+        h,
+        "utter uses swift data and https://utter.app",
+        mut out.slice_mut(0u64, 128u64),
+        mut handle,
+        mut status,
+    )
+    assert status == STATUS_OK
+    assert read_cabi_str(r1, out, handle) == "Utter uses SwiftData and https://utter.app"
+
+    // Overflow path on dictionary_replace.
+    let tiny: Vec<u8> = Vec.filled(4u64, 0u8)
+    let r_ov: i64 = dictionary_replace(h, "utter uses swift data", mut tiny.slice_mut(0u64, 4u64), mut handle, mut status)
+    assert r_ov == -1i64 && status == STATUS_OK
+    assert read_cabi_str(r_ov, tiny, handle) == "Utter uses SwiftData"
+
+    // Invalid UTF-8 text -> STATUS_ERR_INVALID_INPUT.
+    let r_utf8: i64 = dictionary_replace(h, [0xFFu8, 0xFEu8], mut out.slice_mut(0u64, 128u64), mut handle, mut status)
+    assert r_utf8 == 0i64 && handle == 0u64 && status == STATUS_ERR_INVALID_INPUT
+
+    // Free and verify invalid handle -> STATUS_ERR_INVALID_HANDLE.
+    assert dictionary_free(h)
+    assert !dictionary_free(h)
+    let r_inv: i64 = dictionary_replace(h, "utter", mut out.slice_mut(0u64, 128u64), mut handle, mut status)
+    assert r_inv == 0i64 && handle == 0u64 && status == STATUS_ERR_INVALID_HANDLE
+
+    // Oneshot replacement (inline, overflow, bad framing, bad UTF-8).
+    let r_one: i64 = dictionary_replace_oneshot(rules_bin, "utter", mut out.slice_mut(0u64, 128u64), mut handle, mut status)
+    assert status == STATUS_OK && read_cabi_str(r_one, out, handle) == "Utter"
+
+    let r_one_ov: i64 = dictionary_replace_oneshot(rules_bin, "swift data", mut tiny.slice_mut(0u64, 4u64), mut handle, mut status)
+    assert r_one_ov == -1i64 && status == STATUS_OK && read_cabi_str(r_one_ov, tiny, handle) == "SwiftData"
+
+    let r_one_bad_rules: i64 = dictionary_replace_oneshot([9u8], "utter", mut out.slice_mut(0u64, 128u64), mut handle, mut status)
+    assert r_one_bad_rules == 0i64 && handle == 0u64 && status == STATUS_ERR_INVALID_INPUT
+
+    let r_one_bad_text: i64 = dictionary_replace_oneshot(rules_bin, [0xFFu8], mut out.slice_mut(0u64, 128u64), mut handle, mut status)
+    assert r_one_bad_text == 0i64 && handle == 0u64 && status == STATUS_ERR_INVALID_INPUT
+}
+
+// ---------------------------------------------------------------------------
+// 4. Audio C ABI (9 functions)
+// ---------------------------------------------------------------------------
+
+test "utter_audio_float32_to_int16, rms, meter_level, and encode_pcm16_wav" {
+    let input: Vec<f32> = [-2.0f32, -0.5f32, 0.0f32, 0.5f32, 2.0f32]
+    let out_short: Vec<i16> = Vec.filled(3u64, 0i16)
+    assert audio_float32_to_int16(input, mut out_short.slice_mut(0u64, 3u64)) == 3u64
+    assert out_short == [-32767i16, -16384i16, 0i16]
+
+    let out_long: Vec<i16> = Vec.filled(8u64, 0i16)
+    assert audio_float32_to_int16(input, mut out_long.slice_mut(0u64, 8u64)) == 5u64
+    assert out_long[0u64] == -32767i16
+    assert out_long[3u64] == 16384i16
+    assert out_long[4u64] == 32767i16
+
+    let tone: Vec<f32> = [0.1f32, -0.1f32, 0.1f32, -0.1f32]
+    assert approx_f32(audio_rms_f32(tone), 0.1f32, 0.0001f32)
+    assert approx_f32(audio_meter_level_f32(tone), 0.6f32, 0.001f32)
+    assert audio_rms_f32(Vec.new<f32>()) == 0.0f32
+    assert approx_f32(audio_meter_level_f32([0.5f32, -0.5f32]), 1.0f32, 0.0001f32)
+
+    // WAV encoding: inline and overflow.
+    let pcm: Vec<i16> = [0i16, 1000i16, -1000i16]
+    let wav_out: Vec<u8> = Vec.filled(128u64, 0u8)
+    let handle: u64 = 0u64
+    let status: i32 = -1i32
+    let r: i64 = audio_encode_pcm16_wav(pcm, 16000u32, mut wav_out.slice_mut(0u64, 128u64), mut handle, mut status)
+    assert status == STATUS_OK && r == 50i64
+    let wav_bytes: Vec<u8> = read_cabi_bytes(r, wav_out, handle)
+    assert decode_utf8(wav_bytes.slice(0u64, 4u64)) == .Some("RIFF")
+    assert decode_utf8(wav_bytes.slice(8u64, 12u64)) == .Some("WAVE")
+
+    let tiny: Vec<u8> = Vec.filled(10u64, 0u8)
+    let r_ov: i64 = audio_encode_pcm16_wav(pcm, 16000u32, mut tiny.slice_mut(0u64, 10u64), mut handle, mut status)
+    assert r_ov == -1i64 && status == STATUS_OK
+    let wav_ov: Vec<u8> = read_cabi_bytes(r_ov, tiny, handle)
+    assert wav_ov == wav_bytes
+}
+
+test "utter_audio_chunker_* silence returns STATUS_NONE, speech produces WAV chunks and tail" {
+    let c: u64 = audio_chunker_new()
+    assert c != 0u64
+    let out: Vec<u8> = Vec.filled(64u64, 0u8)
+    let handle: u64 = 0u64
+    let status: i32 = -1i32
+
+    // Pure silence -> append emits 0 chunks, finish emits STATUS_NONE.
+    let silence: Vec<f32> = Vec.filled(320u64, 0.0f32)
+    let r_app0: i64 = audio_chunker_append(c, silence, mut out.slice_mut(0u64, 64u64), mut handle, mut status)
+    assert status == STATUS_OK && r_app0 == 4i64
+    let chunks0: Option<Vec<Vec<u8>>> = decode_bytes_list_for_test(read_cabi_bytes(r_app0, out, handle))
+    assert chunks0 is .Some(list) && list.is_empty()
+
+    let r_fin0: i64 = audio_chunker_finish(c, mut out.slice_mut(0u64, 64u64), mut handle, mut status)
+    assert r_fin0 == 0i64 && handle == 0u64 && status == STATUS_NONE
+
+    // Speech >= 2s (32000 samples) + pause >= 0.35s (5600 samples) emits 1 WAV chunk via overflow handle.
+    let speech: Vec<f32> = Vec.filled(32000u64, 0.25f32)
+    let pause: Vec<f32> = Vec.filled(5760u64, 0.0f32)
+    let r_s: i64 = audio_chunker_append(c, speech, mut out.slice_mut(0u64, 64u64), mut handle, mut status)
+    assert status == STATUS_OK
+    let _ = read_cabi_bytes(r_s, out, handle)
+
+    let r_p: i64 = audio_chunker_append(c, pause, mut out.slice_mut(0u64, 64u64), mut handle, mut status)
+    assert r_p == -1i64 && status == STATUS_OK
+    let .Some(emitted) = decode_bytes_list_for_test(read_cabi_bytes(r_p, out, handle)) else {
+        assert false
+        return
+    }
+    assert emitted.len() == 1u64
+    assert emitted[0u64].len() > 44u64
+    assert decode_utf8(emitted[0u64].slice(0u64, 4u64)) == .Some("RIFF")
+
+    // Short speech tail -> finish pads to MINIMUM_UPLOAD_SAMPLES (2400 -> 4844 byte WAV) via overflow handle.
+    let tail: Vec<f32> = Vec.filled(400u64, 0.3f32)
+    let r_t: i64 = audio_chunker_append(c, tail, mut out.slice_mut(0u64, 64u64), mut handle, mut status)
+    assert status == STATUS_OK
+    let _ = read_cabi_bytes(r_t, out, handle)
+
+    let r_fin1: i64 = audio_chunker_finish(c, mut out.slice_mut(0u64, 64u64), mut handle, mut status)
+    assert r_fin1 == -1i64 && status == STATUS_OK
+    let tail_wav: Vec<u8> = read_cabi_bytes(r_fin1, out, handle)
+    assert tail_wav.len() == 44u64 + utter_audio.MINIMUM_UPLOAD_SAMPLES * 2u64
+
+    // Free and verify invalid handle behavior.
+    assert audio_chunker_free(c)
+    assert !audio_chunker_free(c)
+    let r_inv_a: i64 = audio_chunker_append(c, silence, mut out.slice_mut(0u64, 64u64), mut handle, mut status)
+    assert r_inv_a == 0i64 && status == STATUS_ERR_INVALID_HANDLE
+    let r_inv_f: i64 = audio_chunker_finish(c, mut out.slice_mut(0u64, 64u64), mut handle, mut status)
+    assert r_inv_f == 0i64 && status == STATUS_ERR_INVALID_HANDLE
+}
+
+test "utter_audio_join_transcripts deduplicates overlaps, handles overflow and invalid input" {
+    let encoded: Vec<u8> = encode_str_list(["hello world today", "world today is sunny"])
+    let out: Vec<u8> = Vec.filled(64u64, 0u8)
+    let handle: u64 = 0u64
+    let status: i32 = -1i32
+
+    let r: i64 = audio_join_transcripts(encoded, mut out.slice_mut(0u64, 64u64), mut handle, mut status)
+    assert status == STATUS_OK && read_cabi_str(r, out, handle) == "hello world today is sunny"
+
+    let tiny: Vec<u8> = Vec.filled(4u64, 0u8)
+    let r_ov: i64 = audio_join_transcripts(encoded, mut tiny.slice_mut(0u64, 4u64), mut handle, mut status)
+    assert r_ov == -1i64 && status == STATUS_OK
+    assert read_cabi_str(r_ov, tiny, handle) == "hello world today is sunny"
+
+    let r_bad: i64 = audio_join_transcripts([1u8, 0u8], mut out.slice_mut(0u64, 64u64), mut handle, mut status)
+    assert r_bad == 0i64 && handle == 0u64 && status == STATUS_ERR_INVALID_INPUT
+}
+
+// ---------------------------------------------------------------------------
+// 5. Cleanup C ABI (13 functions)
+// ---------------------------------------------------------------------------
+
+test "utter_cleanup_resolve_tone, instructions, system_prompt, prompt_prefix, user_prompt, sanitize_output" {
+    // resolve_tone: default bundle mapping, no bundle id, custom override.
+    assert cleanup_resolve_tone(false, "", Vec.new<u8>()) == 3u8
+    assert cleanup_resolve_tone(true, "com.tinyspeck.slackmacgap", Vec.new<u8>()) == 0u8
+    assert cleanup_resolve_tone(true, "com.apple.mail", Vec.new<u8>()) == 1u8
+    assert cleanup_resolve_tone(true, "com.jetbrains.intellij", Vec.new<u8>()) == 2u8
+    assert cleanup_resolve_tone(true, "com.unknown.app", Vec.new<u8>()) == 3u8
+    let overrides: Vec<u8> = encode_overrides_for_test([("com.tinyspeck.slackmacgap", 1u8)])
+    assert cleanup_resolve_tone(true, "com.tinyspeck.slackmacgap", overrides) == 1u8
+
+    let out: Vec<u8> = Vec.filled(4096u64, 0u8)
+    let tiny: Vec<u8> = Vec.filled(8u64, 0u8)
+    let handle: u64 = 0u64
+    let status: i32 = -1i32
+
+    // tone_instructions: valid + overflow + invalid tone code.
+    let ri: i64 = cleanup_tone_instructions(2u8, mut out.slice_mut(0u64, 4096u64), mut handle, mut status)
+    assert status == STATUS_OK && read_cabi_str(ri, out, handle).contains("Preserve identifiers")
+    let ri_ov: i64 = cleanup_tone_instructions(0u8, mut tiny.slice_mut(0u64, 8u64), mut handle, mut status)
+    assert ri_ov == -1i64 && status == STATUS_OK && read_cabi_str(ri_ov, tiny, handle).contains("casual")
+    let ri_bad: i64 = cleanup_tone_instructions(9u8, mut out.slice_mut(0u64, 4096u64), mut handle, mut status)
+    assert ri_bad == 0i64 && handle == 0u64 && status == STATUS_ERR_INVALID_INPUT
+
+    // system_prompt: valid + overflow + invalid tone code.
+    let rs: i64 = cleanup_system_prompt(1u8, mut out.slice_mut(0u64, 4096u64), mut handle, mut status)
+    assert status == STATUS_OK && read_cabi_str(rs, out, handle).contains("formal, professional")
+    let rs_ov: i64 = cleanup_system_prompt(3u8, mut tiny.slice_mut(0u64, 8u64), mut handle, mut status)
+    assert rs_ov == -1i64 && status == STATUS_OK && read_cabi_str(rs_ov, tiny, handle).contains("neutral tone")
+    let rs_bad: i64 = cleanup_system_prompt(4u8, mut out.slice_mut(0u64, 4096u64), mut handle, mut status)
+    assert rs_bad == 0i64 && handle == 0u64 && status == STATUS_ERR_INVALID_INPUT
+
+    // prompt_prefix: valid + overflow + malformed hints.
+    let hints_bin: Vec<u8> = encode_str_list(["Utter", "SwiftData"])
+    let rp: i64 = cleanup_prompt_prefix(hints_bin, mut out.slice_mut(0u64, 4096u64), mut handle, mut status)
+    assert status == STATUS_OK && read_cabi_str(rp, out, handle).contains("SwiftData")
+    let rp_ov: i64 = cleanup_prompt_prefix(hints_bin, mut tiny.slice_mut(0u64, 8u64), mut handle, mut status)
+    assert rp_ov == -1i64 && status == STATUS_OK && read_cabi_str(rp_ov, tiny, handle).contains("UTTER_DATA_SPELLINGS")
+    let rp_bad: i64 = cleanup_prompt_prefix([2u8], mut out.slice_mut(0u64, 4096u64), mut handle, mut status)
+    assert rp_bad == 0i64 && handle == 0u64 && status == STATUS_ERR_INVALID_INPUT
+
+    // user_prompt: valid + overflow + bad UTF-8 + bad hints.
+    let ru: i64 = cleanup_user_prompt("um hello world", hints_bin, mut out.slice_mut(0u64, 4096u64), mut handle, mut status)
+    assert status == STATUS_OK && read_cabi_str(ru, out, handle).contains("um hello world")
+    let ru_ov: i64 = cleanup_user_prompt("um hello world", hints_bin, mut tiny.slice_mut(0u64, 8u64), mut handle, mut status)
+    assert ru_ov == -1i64 && status == STATUS_OK && read_cabi_str(ru_ov, tiny, handle).contains("SwiftData")
+    let ru_bad1: i64 = cleanup_user_prompt([0xFFu8], hints_bin, mut out.slice_mut(0u64, 4096u64), mut handle, mut status)
+    assert ru_bad1 == 0i64 && handle == 0u64 && status == STATUS_ERR_INVALID_INPUT
+    let ru_bad2: i64 = cleanup_user_prompt("ok", [1u8, 0u8], mut out.slice_mut(0u64, 4096u64), mut handle, mut status)
+    assert ru_bad2 == 0i64 && handle == 0u64 && status == STATUS_ERR_INVALID_INPUT
+
+    // sanitize_output: strips delimiter tags, preserves plain text, handles overflow and bad UTF-8.
+    let wrapped: str = "<UTTER_DATA_TRANSCRIPT>\nClean output.\n</UTTER_DATA_TRANSCRIPT>"
+    let rsan: i64 = cleanup_sanitize_output(wrapped, mut out.slice_mut(0u64, 4096u64), mut handle, mut status)
+    assert status == STATUS_OK && read_cabi_str(rsan, out, handle) == "Clean output."
+    let rsan_ov: i64 = cleanup_sanitize_output(wrapped, mut tiny.slice_mut(0u64, 8u64), mut handle, mut status)
+    assert rsan_ov == -1i64 && status == STATUS_OK && read_cabi_str(rsan_ov, tiny, handle) == "Clean output."
+    let rsan_bad: i64 = cleanup_sanitize_output([0xFFu8], mut out.slice_mut(0u64, 4096u64), mut handle, mut status)
+    assert rsan_bad == 0i64 && handle == 0u64 && status == STATUS_ERR_INVALID_INPUT
+}
+
+test "utter_cleanup language classification, short-transcript skip, and model helpers" {
+    assert !cleanup_contains_non_latin("Hello café")
+    assert cleanup_contains_non_latin("అందరికీ hello")
+    assert !cleanup_contains_non_latin([0xFFu8])
+
+    assert !cleanup_has_non_ascii_word_scalar("Hello world!")
+    assert cleanup_has_non_ascii_word_scalar("café")
+    assert !cleanup_has_non_ascii_word_scalar([0xFFu8])
+
+    let out: Vec<u8> = Vec.filled(256u64, 0u8)
+    let tiny: Vec<u8> = Vec.filled(4u64, 0u8)
+    let handle: u64 = 0u64
+    let status: i32 = -1i32
+
+    let rp1: i64 = cleanup_extract_language_probe("um, hello world!", mut out.slice_mut(0u64, 256u64), mut handle, mut status)
+    assert status == STATUS_OK && read_cabi_str(rp1, out, handle) == "hello world"
+
+    let rp_ov: i64 = cleanup_extract_language_probe("Hello, world today!", mut tiny.slice_mut(0u64, 4u64), mut handle, mut status)
+    assert rp_ov == -1i64 && status == STATUS_OK && read_cabi_str(rp_ov, tiny, handle) == "hello world today"
+
+    let rp_none: i64 = cleanup_extract_language_probe("um hello", mut out.slice_mut(0u64, 256u64), mut handle, mut status)
+    assert rp_none == 0i64 && handle == 0u64 && status == STATUS_NONE
+
+    let rp_bad: i64 = cleanup_extract_language_probe([0xFFu8], mut out.slice_mut(0u64, 256u64), mut handle, mut status)
+    assert rp_bad == 0i64 && handle == 0u64 && status == STATUS_ERR_INVALID_INPUT
+
+    assert cleanup_should_skip_short("one two three", 3u8, false)
+    assert !cleanup_should_skip_short("one two three four", 3u8, false)
+    assert !cleanup_should_skip_short("one two", 2u8, false)
+    assert !cleanup_should_skip_short("one two", 3u8, true)
+    assert !cleanup_should_skip_short("one", 99u8, false)
+
+    assert cleanup_is_reasoning_model("openai/o3-mini")
+    assert !cleanup_is_reasoning_model("google/gemini-2.5-flash-lite")
+
+    assert cleanup_is_slow_model("openrouter/free", "Free Router", false, false, false)
+    assert !cleanup_is_slow_model("google/gemini-2.5-flash-lite", "Gemini Flash Lite", false, false, true)
+    assert cleanup_is_slow_model("vendor/custom", "Custom", false, false, true)
+
+    let rl1: i64 = cleanup_model_picker_label("Fast Model", false, mut out.slice_mut(0u64, 256u64), mut handle, mut status)
+    assert status == STATUS_OK && read_cabi_str(rl1, out, handle) == "Fast Model"
+
+    let rl2: i64 = cleanup_model_picker_label("Slow Model", true, mut tiny.slice_mut(0u64, 4u64), mut handle, mut status)
+    assert rl2 == -1i64 && status == STATUS_OK
+    assert read_cabi_str(rl2, tiny, handle) == "Slow Model — slow, not recommended for dictation"
+
+    let rl_bad: i64 = cleanup_model_picker_label([0xFFu8], false, mut out.slice_mut(0u64, 256u64), mut handle, mut status)
+    assert rl_bad == 0i64 && handle == 0u64 && status == STATUS_ERR_INVALID_INPUT
+}
+
+// ---------------------------------------------------------------------------
+// 6. OpenRouter C ABI (13 functions)
+// ---------------------------------------------------------------------------
+
+test "utter_openrouter normalize_key, validate_endpoint, provider_prompt, and is_slow_stt_model" {
+    let out: Vec<u8> = Vec.filled(512u64, 0u8)
+    let tiny: Vec<u8> = Vec.filled(4u64, 0u8)
+    let handle: u64 = 0u64
+    let status: i32 = -1i32
+
+    let rk: i64 = openrouter_normalize_key("  sk-or-\r\nv1-key\t ", mut out.slice_mut(0u64, 512u64), mut handle, mut status)
+    assert status == STATUS_OK && read_cabi_str(rk, out, handle) == "sk-or-v1-key"
+
+    let rk_ov: i64 = openrouter_normalize_key("sk-or-v1-overflow", mut tiny.slice_mut(0u64, 4u64), mut handle, mut status)
+    assert rk_ov == -1i64 && status == STATUS_OK && read_cabi_str(rk_ov, tiny, handle) == "sk-or-v1-overflow"
+
+    let rk_bad: i64 = openrouter_normalize_key([0xFFu8], mut out.slice_mut(0u64, 512u64), mut handle, mut status)
+    assert rk_bad == 0i64 && handle == 0u64 && status == STATUS_ERR_INVALID_INPUT
+
+    assert openrouter_validate_endpoint("https://openrouter.ai/api/v1/models")
+    assert !openrouter_validate_endpoint("https://evil.com/api")
+    assert !openrouter_validate_endpoint([0xFFu8])
+
+    let hints: Vec<u8> = encode_str_list(["  Utter ", "utter", "SwiftData"])
+    let rp: i64 = openrouter_provider_prompt(hints, mut out.slice_mut(0u64, 512u64), mut handle, mut status)
+    assert status == STATUS_OK
+    let prompt_s: str = read_cabi_str(rp, out, handle)
+    assert prompt_s.ends_with(" Expected vocabulary: Utter, SwiftData")
+
+    let rp_ov: i64 = openrouter_provider_prompt(hints, mut tiny.slice_mut(0u64, 4u64), mut handle, mut status)
+    assert rp_ov == -1i64 && status == STATUS_OK && read_cabi_str(rp_ov, tiny, handle) == prompt_s
+
+    let rp_bad: i64 = openrouter_provider_prompt([1u8, 0u8], mut out.slice_mut(0u64, 512u64), mut handle, mut status)
+    assert rp_bad == 0i64 && handle == 0u64 && status == STATUS_ERR_INVALID_INPUT
+
+    assert openrouter_is_slow_stt_model("openai/whisper-large-v3-turbo")
+    assert !openrouter_is_slow_stt_model("openai/gpt-4o-mini-transcribe")
+    assert !openrouter_is_slow_stt_model([0xFFu8])
+}
+
+test "utter_openrouter transcription build, status validation, decode, and stt models" {
+    let out: Vec<u8> = Vec.filled(1024u64, 0u8)
+    let tiny: Vec<u8> = Vec.filled(8u64, 0u8)
+    let handle: u64 = 0u64
+    let status: i32 = -1i32
+    let audio: Vec<u8> = [0u8, 1u8, 2u8, 255u8]
+    let hints: Vec<u8> = encode_str_list(["Utter", "SwiftData"])
+
+    // Empty key -> ERR_PERMANENT; empty model -> ERR_PERMANENT.
+    let r_nokey: i64 = openrouter_build_transcription_body(
+        audio, "wav", "openai/gpt-4o-mini-transcribe", "  ", false, "", false, Vec.new<u8>(),
+        mut out.slice_mut(0u64, 1024u64), mut handle, mut status,
+    )
+    assert status == STATUS_ERR_PERMANENT
+    assert read_cabi_str(r_nokey, out, handle).contains("API key")
+
+    let r_nomod: i64 = openrouter_build_transcription_body(
+        audio, "wav", "  ", "sk-secret", false, "", false, Vec.new<u8>(),
+        mut out.slice_mut(0u64, 1024u64), mut handle, mut status,
+    )
+    assert status == STATUS_ERR_PERMANENT
+    assert read_cabi_str(r_nomod, out, handle).contains("transcription model")
+
+    // OpenAI model with hints + language.
+    let r_ok: i64 = openrouter_build_transcription_body(
+        audio, "wav", "openai/gpt-4o-mini-transcribe", "sk-secret", true, "en", true, hints,
+        mut out.slice_mut(0u64, 1024u64), mut handle, mut status,
+    )
+    assert status == STATUS_OK
+    let body_s: str = read_cabi_str(r_ok, out, handle)
+    assert body_s.contains("\"data\":\"AAEC/w==\"")
+    assert body_s.contains("\"language\":\"en\"")
+    assert body_s.contains("Expected vocabulary: Utter, SwiftData")
+
+    // OpenAI model with has_hints=false still includes ENGLISH_PROMPT (via overflow buffer).
+    let r_nohints: i64 = openrouter_build_transcription_body(
+        audio, "wav", "openai/gpt-4o-mini-transcribe", "sk-secret", false, "", false, Vec.new<u8>(),
+        mut tiny.slice_mut(0u64, 8u64), mut handle, mut status,
+    )
+    assert r_nohints == -1i64 && status == STATUS_OK
+    let body_nohints: str = read_cabi_str(r_nohints, tiny, handle)
+    assert body_nohints.contains(utter_openrouter.ENGLISH_PROMPT)
+    assert !body_nohints.contains("Expected vocabulary:")
+
+    // Deepgram model omits provider options.
+    let r_dg: i64 = openrouter_build_transcription_body(
+        audio, "wav", "deepgram/nova-3", "sk-secret", false, "", true, hints,
+        mut out.slice_mut(0u64, 1024u64), mut handle, mut status,
+    )
+    assert status == STATUS_OK && !read_cabi_str(r_dg, out, handle).contains("\"provider\"")
+
+    // Malformed hints when has_hints=true -> STATUS_ERR_INVALID_INPUT.
+    let r_bad_h: i64 = openrouter_build_transcription_body(
+        audio, "wav", "openai/gpt-4o-mini-transcribe", "sk-secret", false, "", true, [1u8, 0u8],
+        mut out.slice_mut(0u64, 1024u64), mut handle, mut status,
+    )
+    assert r_bad_h == 0i64 && handle == 0u64 && status == STATUS_ERR_INVALID_INPUT
+
+    // validate_transcription_status.
+    let rv_ok: i64 = openrouter_validate_transcription_status(200i32, "", mut out.slice_mut(0u64, 1024u64), mut handle, mut status)
+    assert rv_ok == 0i64 && handle == 0u64 && status == STATUS_OK
+
+    let rv_401: i64 = openrouter_validate_transcription_status(401i32, "", mut tiny.slice_mut(0u64, 8u64), mut handle, mut status)
+    assert rv_401 == -1i64 && status == STATUS_ERR_PERMANENT
+    assert read_cabi_str(rv_401, tiny, handle).contains("rejected the API key")
+
+    let rv_500: i64 = openrouter_validate_transcription_status(500i32, "{\"error\":{\"message\":\"boom\"}}", mut out.slice_mut(0u64, 1024u64), mut handle, mut status)
+    assert status == STATUS_ERR_MESSAGE && read_cabi_str(rv_500, out, handle).contains("boom")
+
+    // decode_transcription.
+    let rd_ok: i64 = openrouter_decode_transcription(200i32, "{\"text\":\"Hello from cloud\"}", mut out.slice_mut(0u64, 1024u64), mut handle, mut status)
+    assert status == STATUS_OK && read_cabi_str(rd_ok, out, handle) == "Hello from cloud"
+
+    let rd_ov: i64 = openrouter_decode_transcription(200i32, "{\"text\":\"Hello overflow\"}", mut tiny.slice_mut(0u64, 8u64), mut handle, mut status)
+    assert rd_ov == -1i64 && status == STATUS_OK && read_cabi_str(rd_ov, tiny, handle) == "Hello overflow"
+
+    let rd_err: i64 = openrouter_decode_transcription(200i32, "{\"error\":{\"code\":402,\"message\":\"no credits\"}}", mut out.slice_mut(0u64, 1024u64), mut handle, mut status)
+    assert status == STATUS_ERR_PERMANENT && read_cabi_str(rd_err, out, handle).contains("credits")
+
+    // decode_stt_models.
+    let stt_json: str = "{\"data\":[{\"id\":\"openai/whisper\",\"name\":\"Whisper\"},{\"id\":\"deepgram/nova-3\",\"name\":\"Deepgram Nova\"}]}"
+    let rm: i64 = openrouter_decode_stt_models(200i32, stt_json, mut out.slice_mut(0u64, 1024u64), mut handle, mut status)
+    assert status == STATUS_OK
+    let rm_bytes: Vec<u8> = read_cabi_bytes(rm, out, handle)
+    let rdr: std.bytes.Reader = std.bytes.Reader.new(rm_bytes)
+    assert rdr.u32_le() == .Some(2u32)
+    // Sorted alphabetically by lowercase name: "Deepgram Nova" then "Whisper".
+    let .Some(id0_len) = rdr.u32_le() else { assert false; return }
+    assert decode_utf8(rdr.take(id0_len.to_u64()) ?? []) == .Some("deepgram/nova-3")
+    let .Some(name0_len) = rdr.u32_le() else { assert false; return }
+    assert decode_utf8(rdr.take(name0_len.to_u64()) ?? []) == .Some("Deepgram Nova")
+    let .Some(id1_len) = rdr.u32_le() else { assert false; return }
+    assert decode_utf8(rdr.take(id1_len.to_u64()) ?? []) == .Some("openai/whisper")
+    let .Some(name1_len) = rdr.u32_le() else { assert false; return }
+    assert decode_utf8(rdr.take(name1_len.to_u64()) ?? []) == .Some("Whisper")
+    assert rdr.is_empty()
+
+    let rm_ov: i64 = openrouter_decode_stt_models(200i32, stt_json, mut tiny.slice_mut(0u64, 8u64), mut handle, mut status)
+    assert rm_ov == -1i64 && status == STATUS_OK && read_cabi_bytes(rm_ov, tiny, handle) == rm_bytes
+}
+
+test "utter_openrouter cleanup build, status validation, decode, cleanup models, and key info" {
+    let out: Vec<u8> = Vec.filled(4096u64, 0u8)
+    let tiny: Vec<u8> = Vec.filled(8u64, 0u8)
+    let handle: u64 = 0u64
+    let status: i32 = -1i32
+    let hints: Vec<u8> = encode_str_list(["Utter"])
+
+    // Empty key -> ERR_MESSAGE; invalid tone -> ERR_INVALID_INPUT.
+    let rc_nokey: i64 = openrouter_build_cleanup_body(
+        "hello", 3u8, hints, "google/gemini-2.5-flash-lite", "",
+        mut out.slice_mut(0u64, 4096u64), mut handle, mut status,
+    )
+    assert status == STATUS_ERR_MESSAGE && read_cabi_str(rc_nokey, out, handle).contains("API key")
+
+    let rc_badtone: i64 = openrouter_build_cleanup_body(
+        "hello", 9u8, hints, "google/gemini-2.5-flash-lite", "sk-key",
+        mut out.slice_mut(0u64, 4096u64), mut handle, mut status,
+    )
+    assert rc_badtone == 0i64 && handle == 0u64 && status == STATUS_ERR_INVALID_INPUT
+
+    // Fast model disables reasoning and sets temperature 0.
+    let rc_fast: i64 = openrouter_build_cleanup_body(
+        "um hello world", 0u8, hints, "google/gemini-2.5-flash-lite", "sk-key",
+        mut out.slice_mut(0u64, 4096u64), mut handle, mut status,
+    )
+    assert status == STATUS_OK
+    let fast_body: str = read_cabi_str(rc_fast, out, handle)
+    assert fast_body.contains("\"temperature\":0")
+    assert fast_body.contains("\"reasoning\":{\"enabled\":false}")
+
+    // Reasoning model omits temperature/reasoning disable (tested via overflow buffer).
+    let rc_reas: i64 = openrouter_build_cleanup_body(
+        "um hello world", 2u8, hints, "openai/o3-mini", "sk-key",
+        mut tiny.slice_mut(0u64, 8u64), mut handle, mut status,
+    )
+    assert rc_reas == -1i64 && status == STATUS_OK
+    let reas_body: str = read_cabi_str(rc_reas, tiny, handle)
+    assert !reas_body.contains("\"temperature\":0")
+    assert reas_body.contains("\"model\":\"openai/o3-mini\"")
+
+    // validate_cleanup_status: 200 OK, 408/504 TIMEOUT, 401 MESSAGE.
+    let vc_ok: i64 = openrouter_validate_cleanup_status(200i32, "", mut out.slice_mut(0u64, 4096u64), mut handle, mut status)
+    assert vc_ok == 0i64 && status == STATUS_OK
+
+    let vc_to: i64 = openrouter_validate_cleanup_status(504i32, "", mut out.slice_mut(0u64, 4096u64), mut handle, mut status)
+    assert status == STATUS_ERR_TIMEOUT && read_cabi_str(vc_to, out, handle) == "Cleanup timed out."
+
+    // decode_cleanup: sanitizes delimiter wrapper tags; rejects empty after sanitization.
+    let wrapped_resp: str = "{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"content\":\"<UTTER_DATA_TRANSCRIPT>\\nCleaned text.\\n</UTTER_DATA_TRANSCRIPT>\"}}]}"
+    let dc_ok: i64 = openrouter_decode_cleanup(200i32, wrapped_resp, mut out.slice_mut(0u64, 4096u64), mut handle, mut status)
+    assert status == STATUS_OK && read_cabi_str(dc_ok, out, handle) == "Cleaned text."
+
+    let dc_ov: i64 = openrouter_decode_cleanup(200i32, wrapped_resp, mut tiny.slice_mut(0u64, 8u64), mut handle, mut status)
+    assert dc_ov == -1i64 && status == STATUS_OK && read_cabi_str(dc_ov, tiny, handle) == "Cleaned text."
+
+    let blank_wrapped: str = "{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"content\":\"<UTTER_DATA_TRANSCRIPT>\\n   \\n</UTTER_DATA_TRANSCRIPT>\"}}]}"
+    let dc_blank: i64 = openrouter_decode_cleanup(200i32, blank_wrapped, mut out.slice_mut(0u64, 4096u64), mut handle, mut status)
+    assert status == STATUS_ERR_MESSAGE
+    assert read_cabi_str(dc_blank, out, handle) == "OpenRouter did not return a complete cleaned transcript."
+
+    // decode_cleanup_models: checks flags bitmask (bit0=mandatory, bit1=default_enabled, bit2=supports_reasoning_param).
+    let cm_json: str = "{\"data\":[{\"id\":\"a/m1\",\"name\":\"Alpha\",\"architecture\":{\"output_modalities\":[\"text\"]},\"supported_parameters\":[\"reasoning\"],\"reasoning\":{\"mandatory\":true,\"default_enabled\":false}},{\"id\":\"b/img\",\"name\":\"ImageOnly\",\"architecture\":{\"output_modalities\":[\"image\"]}},{\"id\":\"c/m2\",\"name\":\"Beta\",\"reasoning\":{\"mandatory\":false,\"default_enabled\":true}}]}"
+    let rcm: i64 = openrouter_decode_cleanup_models(200i32, cm_json, mut out.slice_mut(0u64, 4096u64), mut handle, mut status)
+    assert status == STATUS_OK
+    let cm_bytes: Vec<u8> = read_cabi_bytes(rcm, out, handle)
+    let cr: std.bytes.Reader = std.bytes.Reader.new(cm_bytes)
+    assert cr.u32_le() == .Some(2u32)
+    let .Some(cid0_len) = cr.u32_le() else { assert false; return }
+    assert decode_utf8(cr.take(cid0_len.to_u64()) ?? []) == .Some("a/m1")
+    let .Some(cn0_len) = cr.u32_le() else { assert false; return }
+    assert decode_utf8(cr.take(cn0_len.to_u64()) ?? []) == .Some("Alpha")
+    assert cr.u8() == .Some(5u8) // bit0 (1) | bit2 (4) = 5
+    let .Some(cid1_len) = cr.u32_le() else { assert false; return }
+    assert decode_utf8(cr.take(cid1_len.to_u64()) ?? []) == .Some("c/m2")
+    let .Some(cn1_len) = cr.u32_le() else { assert false; return }
+    assert decode_utf8(cr.take(cn1_len.to_u64()) ?? []) == .Some("Beta")
+    assert cr.u8() == .Some(2u8) // bit1 (2)
+    assert cr.is_empty()
+
+    // decode_key_info: with limit, without limit, error with overflow.
+    let usage: f64 = -1.0
+    let has_limit: bool = false
+    let limit: f64 = -1.0
+
+    let rk1: i64 = openrouter_decode_key_info(
+        200i32, "{\"data\":{\"usage\":1.25,\"limit_remaining\":8.75}}",
+        mut usage, mut has_limit, mut limit, mut out.slice_mut(0u64, 4096u64), mut handle, mut status,
+    )
+    assert rk1 == 0i64 && handle == 0u64 && status == STATUS_OK
+    assert approx_f64(usage, 1.25, 0.0001) && has_limit && approx_f64(limit, 8.75, 0.0001)
+
+    let rk2: i64 = openrouter_decode_key_info(
+        200i32, "{\"data\":{\"usage\":0.5,\"limit_remaining\":null}}",
+        mut usage, mut has_limit, mut limit, mut out.slice_mut(0u64, 4096u64), mut handle, mut status,
+    )
+    assert rk2 == 0i64 && status == STATUS_OK
+    assert approx_f64(usage, 0.5, 0.0001) && !has_limit && limit == 0.0
+
+    let rk_err: i64 = openrouter_decode_key_info(
+        401i32, "",
+        mut usage, mut has_limit, mut limit, mut tiny.slice_mut(0u64, 8u64), mut handle, mut status,
+    )
+    assert rk_err == -1i64 && status == STATUS_ERR_PERMANENT
+    assert usage == 0.0 && !has_limit && limit == 0.0
+    assert read_cabi_str(rk_err, tiny, handle).contains("rejected the API key")
+}
+
+// ---------------------------------------------------------------------------
+// 7. State C ABI (30 functions)
+// ---------------------------------------------------------------------------
+
+test "utter_state_normalize_api_key, retention_cutoff, and format_latency" {
+    let out: Vec<u8> = Vec.filled(128u64, 0u8)
+    let tiny: Vec<u8> = Vec.filled(4u64, 0u8)
+    let handle: u64 = 0u64
+    let status: i32 = -1i32
+
+    let rn: i64 = state_normalize_api_key(" sk-\nkey \u{00A0}1 ", mut out.slice_mut(0u64, 128u64), mut handle, mut status)
+    assert status == STATUS_OK && read_cabi_str(rn, out, handle) == "sk-key1"
+    let rn_ov: i64 = state_normalize_api_key("sk-overflow-key", mut tiny.slice_mut(0u64, 4u64), mut handle, mut status)
+    assert rn_ov == -1i64 && status == STATUS_OK && read_cabi_str(rn_ov, tiny, handle) == "sk-overflow-key"
+    let rn_bad: i64 = state_normalize_api_key([0xFFu8], mut out.slice_mut(0u64, 128u64), mut handle, mut status)
+    assert rn_bad == 0i64 && handle == 0u64 && status == STATUS_ERR_INVALID_INPUT
+
+    let cutoff: f64 = -1.0
+    assert !state_retention_cutoff(0u8, 10_000_000.0, mut cutoff) && cutoff == 0.0
+    assert state_retention_cutoff(1u8, 10_000_000.0, mut cutoff)
+    assert approx_f64(cutoff, 10_000_000.0 - 30.0 * 86400.0, 0.001)
+    assert state_retention_cutoff(2u8, 10_000_000.0, mut cutoff)
+    assert approx_f64(cutoff, 10_000_000.0 - 7.0 * 86400.0, 0.001)
+    assert !state_retention_cutoff(3u8, 10_000_000.0, mut cutoff) && cutoff == 0.0
+    assert !state_retention_cutoff(9u8, 10_000_000.0, mut cutoff) && cutoff == 0.0
+
+    let rl: i64 = state_format_latency(0.25, 0.75, 1.00, mut out.slice_mut(0u64, 128u64), mut handle, mut status)
+    assert status == STATUS_OK && read_cabi_str(rl, out, handle) == "STT 0.2 s \u{00B7} Cleanup 0.8 s \u{00B7} Total 1.0 s"
+    let rl_ov: i64 = state_format_latency(1.2, 0.3, 1.5, mut tiny.slice_mut(0u64, 4u64), mut handle, mut status)
+    assert rl_ov == -1i64 && status == STATUS_OK
+    assert read_cabi_str(rl_ov, tiny, handle) == "STT 1.2 s \u{00B7} Cleanup 0.3 s \u{00B7} Total 1.5 s"
+}
+
+test "utter_state_reservations_* full lifecycle, conflicts, evictions, overflow, and invalid handles" {
+    let h: u64 = state_reservations_new()
+    assert h != 0u64
+    let out: Vec<u8> = Vec.filled(256u64, 0u8)
+    let tiny: Vec<u8> = Vec.filled(4u64, 0u8)
+    let handle: u64 = 0u64
+    let status: i32 = -1i32
+
+    // Install lock serialize: first succeeds, second fails with ERR_MESSAGE (overflow test), end_install unlocks.
+    let ri1: i64 = state_reservations_begin_install(h, mut out.slice_mut(0u64, 256u64), mut handle, mut status)
+    assert ri1 == 0i64 && status == STATUS_OK
+    let ri2: i64 = state_reservations_begin_install(h, mut tiny.slice_mut(0u64, 4u64), mut handle, mut status)
+    assert ri2 == -1i64 && status == STATUS_ERR_MESSAGE
+    assert read_cabi_str(ri2, tiny, handle).contains("download is in progress")
+    assert state_reservations_end_install(h)
+    let ri3: i64 = state_reservations_begin_install(h, mut out.slice_mut(0u64, 256u64), mut handle, mut status)
+    assert ri3 == 0i64 && status == STATUS_OK
+    assert state_reservations_end_install(h)
+
+    // Releasing conflict blocks begin_using until unmarked.
+    assert state_reservations_mark_releasing(h, "en-US")
+    let ru_rel: i64 = state_reservations_begin_using(h, "EN-us", mut out.slice_mut(0u64, 256u64), mut handle, mut status)
+    assert status == STATUS_ERR_MESSAGE && read_cabi_str(ru_rel, out, handle).contains("being changed")
+    assert state_reservations_unmark_releasing(h, "en-US")
+
+    // Active usage affects eviction selection.
+    let ru_ok: i64 = state_reservations_begin_using(h, "en-US", mut out.slice_mut(0u64, 256u64), mut handle, mut status)
+    assert ru_ok == 0i64 && status == STATUS_OK
+
+    let reserved: Vec<u8> = encode_str_list(["en-US", "fr-FR", "de-DE"])
+    let rev: i64 = state_reservations_select_evictions(
+        h, reserved, "es-ES", 3u64, mut out.slice_mut(0u64, 256u64), mut handle, mut status,
+    )
+    assert status == STATUS_OK
+    assert decode_str_list(read_cabi_bytes(rev, out, handle)) == .Some(["fr-fr", "de-de"])
+
+    // Overflow path on select_evictions.
+    let rev_ov: i64 = state_reservations_select_evictions(
+        h, reserved, "es-ES", 3u64, mut tiny.slice_mut(0u64, 4u64), mut handle, mut status,
+    )
+    assert rev_ov == -1i64 && status == STATUS_OK
+    assert decode_str_list(read_cabi_bytes(rev_ov, tiny, handle)) == .Some(["fr-fr", "de-de"])
+
+    // When all reserved locales are in use, eviction returns ERR_MESSAGE.
+    let _ = state_reservations_begin_using(h, "fr-FR", mut out.slice_mut(0u64, 256u64), mut handle, mut status)
+    let _ = state_reservations_begin_using(h, "de-DE", mut out.slice_mut(0u64, 256u64), mut handle, mut status)
+    let rev_full: i64 = state_reservations_select_evictions(
+        h, reserved, "es-ES", 3u64, mut out.slice_mut(0u64, 256u64), mut handle, mut status,
+    )
+    assert status == STATUS_ERR_MESSAGE && read_cabi_str(rev_full, out, handle).contains("reservations are full")
+
+    assert state_reservations_end_using(h, "en-US")
+    assert state_reservations_end_using(h, "fr-FR")
+    assert state_reservations_end_using(h, "de-DE")
+
+    // Invalid UTF-8 & malformed inputs.
+    let ru_bad: i64 = state_reservations_begin_using(h, [0xFFu8], mut out.slice_mut(0u64, 256u64), mut handle, mut status)
+    assert ru_bad == 0i64 && handle == 0u64 && status == STATUS_ERR_INVALID_INPUT
+    assert !state_reservations_end_using(h, [0xFFu8])
+    assert !state_reservations_mark_releasing(h, [0xFFu8])
+    assert !state_reservations_unmark_releasing(h, [0xFFu8])
+    let rev_bad: i64 = state_reservations_select_evictions(
+        h, [1u8, 0u8], "es-ES", 3u64, mut out.slice_mut(0u64, 256u64), mut handle, mut status,
+    )
+    assert rev_bad == 0i64 && handle == 0u64 && status == STATUS_ERR_INVALID_INPUT
+
+    // Free and verify invalid handles.
+    assert state_reservations_free(h)
+    assert !state_reservations_free(h)
+    let _ = state_reservations_begin_using(h, "en-US", mut out.slice_mut(0u64, 256u64), mut handle, mut status)
+    assert status == STATUS_ERR_INVALID_HANDLE
+    let _ = state_reservations_begin_install(h, mut out.slice_mut(0u64, 256u64), mut handle, mut status)
+    assert status == STATUS_ERR_INVALID_HANDLE
+    let _ = state_reservations_select_evictions(h, reserved, "es-ES", 3u64, mut out.slice_mut(0u64, 256u64), mut handle, mut status)
+    assert status == STATUS_ERR_INVALID_HANDLE
+    assert !state_reservations_end_using(h, "en-US")
+    assert !state_reservations_end_install(h)
+    assert !state_reservations_mark_releasing(h, "en-US")
+    assert !state_reservations_unmark_releasing(h, "en-US")
+}
+
+test "utter_state_pipeline_* full state machine, commit/cancel/error/shutdown, and invalid handles" {
+    let p: u64 = state_pipeline_new()
+    assert p != 0u64
+    assert state_pipeline_phase(p) == 0u8 // Idle
+    assert state_pipeline_can_start(p)
+    assert !state_pipeline_has_cancelable_work(p)
+    assert state_pipeline_generation(p) == 0u64
+    assert state_pipeline_is_current(p, 0u64)
+
+    // Happy path: Idle -> Recording -> Transcribing -> Cleaning -> Inserting -> committed -> Idle.
+    let g1: u64 = state_pipeline_start_recording(p)
+    assert g1 == 1u64
+    assert state_pipeline_phase(p) == 1u8
+    assert !state_pipeline_can_start(p)
+    assert state_pipeline_start_recording(p) == 0u64
+    assert state_pipeline_has_cancelable_work(p)
+    assert state_pipeline_generation(p) == 1u64
+    assert state_pipeline_is_current(p, 1u64)
+    assert !state_pipeline_is_current(p, 0u64)
+
+    assert !state_pipeline_begin_transcribing(p, 99u64)
+    assert state_pipeline_begin_transcribing(p, g1)
+    assert state_pipeline_phase(p) == 2u8
+
+    assert !state_pipeline_begin_cleaning(p, 99u64)
+    assert state_pipeline_begin_cleaning(p, g1)
+    assert state_pipeline_phase(p) == 3u8
+
+    assert !state_pipeline_begin_inserting(p, g1, [0xFFu8])
+    assert state_pipeline_begin_inserting(p, g1, "Hello world")
+    assert state_pipeline_phase(p) == 4u8
+    assert state_pipeline_has_cancelable_work(p)
+
+    assert state_pipeline_mark_committed(p, g1)
+    assert !state_pipeline_has_cancelable_work(p)
+
+    assert state_pipeline_finish_insertion(p, g1)
+    assert state_pipeline_phase(p) == 0u8
+    assert state_pipeline_can_start(p)
+
+    // Cancel active work and fail/fail_if_current/dismiss_error.
+    let g2: u64 = state_pipeline_start_recording(p)
+    assert g2 == 2u64
+    assert state_pipeline_cancel(p)
+    assert state_pipeline_phase(p) == 0u8
+    assert state_pipeline_generation(p) == 3u64
+    assert !state_pipeline_cancel(p)
+
+    assert !state_pipeline_fail_if_current(p, g2, "stale")
+    let cur_gen: u64 = state_pipeline_generation(p)
+    assert !state_pipeline_fail_if_current(p, cur_gen, [0xFFu8])
+    assert state_pipeline_fail_if_current(p, cur_gen, "transient error")
+    assert state_pipeline_phase(p) == 5u8 // Error
+    assert state_pipeline_can_start(p)
+    assert state_pipeline_dismiss_error(p)
+    assert state_pipeline_phase(p) == 0u8
+
+    assert !state_pipeline_fail(p, [0xFFu8])
+    assert state_pipeline_fail(p, "hard error")
+    assert state_pipeline_phase(p) == 5u8
+
+    // Shutdown blocks new recordings.
+    assert state_pipeline_begin_shutdown(p)
+    assert !state_pipeline_can_start(p)
+    assert state_pipeline_start_recording(p) == 0u64
+
+    // Free and verify invalid handles.
+    assert state_pipeline_free(p)
+    assert !state_pipeline_free(p)
+    assert state_pipeline_phase(p) == 0u8
+    assert !state_pipeline_can_start(p)
+    assert !state_pipeline_has_cancelable_work(p)
+    assert !state_pipeline_is_current(p, 0u64)
+    assert state_pipeline_generation(p) == 0u64
+    assert state_pipeline_start_recording(p) == 0u64
+    assert !state_pipeline_begin_transcribing(p, 1u64)
+    assert !state_pipeline_begin_cleaning(p, 1u64)
+    assert !state_pipeline_begin_inserting(p, 1u64, "x")
+    assert !state_pipeline_mark_committed(p, 1u64)
+    assert !state_pipeline_finish_insertion(p, 1u64)
+    assert !state_pipeline_cancel(p)
+    assert !state_pipeline_fail(p, "x")
+    assert !state_pipeline_fail_if_current(p, 1u64, "x")
+    assert !state_pipeline_dismiss_error(p)
+    assert !state_pipeline_begin_shutdown(p)
+}
+
+test "additional edge cases: chunker inline finish, openrouter errors, reservations & pipeline branches" {
+    // Chunker inline finish into large buffer (ret > 0, handle == 0).
+    let c: u64 = audio_chunker_new()
+    let big: Vec<u8> = Vec.filled(8192u64, 0u8)
+    let handle: u64 = 0u64
+    let status: i32 = -1i32
+    let speech_short: Vec<f32> = Vec.filled(400u64, 0.3f32)
+    let r_a: i64 = audio_chunker_append(c, speech_short, mut big.slice_mut(0u64, 8192u64), mut handle, mut status)
+    assert status == STATUS_OK && r_a == 4i64 && handle == 0u64
+    let r_f: i64 = audio_chunker_finish(c, mut big.slice_mut(0u64, 8192u64), mut handle, mut status)
+    assert status == STATUS_OK && handle == 0u64 && r_f == (44u64 + utter_audio.MINIMUM_UPLOAD_SAMPLES * 2u64).to_i64()
+    assert audio_chunker_free(c)
+
+    // Hotkey chord cancels non-locked hold; second tap in locked mode stops.
+    let hk: u64 = hotkey_new()
+    assert hotkey_handle(hk, 0u8, 0.0) == 0u8
+    assert hotkey_handle(hk, 2u8, 0.2) == 1u8
+    assert hotkey_handle(hk, 4u8, 0.25) == 3u8
+    assert !hotkey_is_recording(hk)
+    assert hotkey_handle(hk, 0u8, 1.0) == 0u8
+    assert hotkey_handle(hk, 1u8, 1.05) == 0u8
+    assert hotkey_handle(hk, 0u8, 1.2) == 1u8
+    assert hotkey_handle(hk, 1u8, 1.25) == 0u8
+    assert hotkey_handle(hk, 0u8, 2.0) == 2u8
+    assert !hotkey_is_recording(hk) && !hotkey_is_locked(hk)
+    assert hotkey_free(hk)
+
+    // OpenRouter additional HTTP statuses (402, 403, 408) and invalid UTF-8 inputs.
+    let out: Vec<u8> = Vec.filled(1024u64, 0u8)
+    let r402: i64 = openrouter_validate_transcription_status(402i32, "", mut out.slice_mut(0u64, 1024u64), mut handle, mut status)
+    assert status == STATUS_ERR_PERMANENT && read_cabi_str(r402, out, handle).contains("credits")
+    let r403: i64 = openrouter_validate_transcription_status(403i32, "{\"error\":{\"message\":\"blocked\"}}", mut out.slice_mut(0u64, 1024u64), mut handle, mut status)
+    assert status == STATUS_ERR_PERMANENT && read_cabi_str(r403, out, handle).contains("blocked")
+    let r408: i64 = openrouter_validate_transcription_status(408i32, "", mut out.slice_mut(0u64, 1024u64), mut handle, mut status)
+    assert status == STATUS_ERR_MESSAGE && read_cabi_str(r408, out, handle).contains("timed out")
+    let r_bad_utf8: i64 = openrouter_build_transcription_body(
+        [], [0xFFu8], "openai/whisper", "sk-key", false, "", false, [],
+        mut out.slice_mut(0u64, 1024u64), mut handle, mut status,
+    )
+    assert r_bad_utf8 == 0i64 && status == STATUS_ERR_INVALID_INPUT
+
+    // Cleanup invalid UTF-8 helpers return false safely.
+    assert !cleanup_is_reasoning_model([0xFFu8])
+    assert !cleanup_is_slow_model([0xFFu8], "Name", true, true, true)
+    assert !cleanup_is_slow_model("id", [0xFFu8], true, true, true)
+
+    // Reservations target already reserved -> empty list; invalid target UTF-8 -> INVALID_INPUT.
+    let res_h: u64 = state_reservations_new()
+    let enc_res: Vec<u8> = encode_str_list(["en-US", "fr-FR"])
+    let r_already: i64 = state_reservations_select_evictions(
+        res_h, enc_res, "EN-us", 2u64, mut out.slice_mut(0u64, 1024u64), mut handle, mut status,
+    )
+    assert status == STATUS_OK && decode_str_list(read_cabi_bytes(r_already, out, handle)) == .Some(Vec.new<str>())
+    let r_bad_t: i64 = state_reservations_select_evictions(
+        res_h, enc_res, [0xFFu8], 2u64, mut out.slice_mut(0u64, 1024u64), mut handle, mut status,
+    )
+    assert r_bad_t == 0i64 && status == STATUS_ERR_INVALID_INPUT
+    assert state_reservations_free(res_h)
+
+    // Pipeline direct Transcribing -> Inserting (cleanup skipped) + committed survives cancel.
+    let p: u64 = state_pipeline_new()
+    let g: u64 = state_pipeline_start_recording(p)
+    assert state_pipeline_begin_transcribing(p, g)
+    assert state_pipeline_begin_inserting(p, g, "direct")
+    assert state_pipeline_mark_committed(p, g)
+    assert state_pipeline_cancel(p)
+    assert !state_pipeline_is_current(p, g)
+    // Finish insertion still returns false because cancel cleared committed_generation.
+    assert !state_pipeline_finish_insertion(p, g)
+    assert state_pipeline_free(p)
+}
