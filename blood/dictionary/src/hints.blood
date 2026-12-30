@@ -1,0 +1,117 @@
+namespace utter_dictionary
+
+pub const MAX_HINT_COUNT: u64 = 50u64
+pub const MAX_HINT_TERM_LENGTH: u64 = 64u64
+pub const MAX_HINT_TOTAL_LENGTH: u64 = 1024u64
+
+/// Collapse whitespace runs to a single ASCII space, trim ends, and cap to `MAX_HINT_TERM_LENGTH`
+/// grapheme clusters, preferring a word boundary without trailing whitespace.
+priv fn truncate_hint(raw: str) -> str {
+    let n = raw.len()
+    if n == 0u64 {
+        return ""
+    }
+
+    // Build whitespace-collapsed string (runs of Unicode whitespace -> single ASCII space, trimmed).
+    let collapsed = std.text.Builder.with_capacity(n)
+    let i: u64 = 0u64
+    let in_word: bool = false
+    let need_space: bool = false
+    while i < n {
+        let next = std.text.next_grapheme(raw, i)
+        if is_whitespace_grapheme(raw, i, next) {
+            if in_word {
+                need_space = true
+                in_word = false
+            }
+        } else {
+            if need_space {
+                collapsed.push_byte(32u8)
+                need_space = false
+            }
+            collapsed.push_str_range(raw, i, next - i)
+            in_word = true
+        }
+        i = next
+    }
+
+    let text = collapsed.finish()
+    let total_len = text.len()
+    if total_len == 0u64 {
+        return ""
+    }
+
+    // Walk grapheme clusters up to MAX_HINT_TERM_LENGTH to locate the truncation boundary.
+    let g_count: u64 = 0u64
+    let pos: u64 = 0u64
+    let last_space: Option<u64> = .None
+    while pos < total_len && g_count < MAX_HINT_TERM_LENGTH {
+        let next = std.text.next_grapheme(text, pos)
+        if next - pos == 1u64 && text.byte(pos) == 32u8 {
+            last_space = .Some(pos)
+        }
+        pos = next
+        g_count += 1u64
+    }
+
+    // If the entire collapsed string fits within MAX_HINT_TERM_LENGTH graphemes, keep it as-is.
+    if pos == total_len {
+        return text
+    }
+
+    // Prefix is text[0..pos]; check whether the next grapheme is whitespace.
+    let next_at_pos = std.text.next_grapheme(text, pos)
+    let cut: u64 = if is_whitespace_grapheme(text, pos, next_at_pos) {
+        pos
+    } else if last_space is .Some(sp) {
+        if sp > 0u64 { sp } else { pos }
+    } else {
+        pos
+    }
+
+    // Trim any trailing ASCII space at the cut point (collapsed has no leading/consecutive spaces).
+    let trimmed_end = cut
+    while trimmed_end > 0u64 && text.byte(trimmed_end - 1u64) == 32u8 {
+        trimmed_end -= 1u64
+    }
+    if trimmed_end == 0u64 {
+        return ""
+    }
+    let out = std.text.Builder.with_capacity(trimmed_end)
+    out.push_str_range(text, 0u64, trimmed_end)
+    out.finish()
+}
+
+/// Preserve dictionary order while keeping vocabulary prompts small for both STT and cleanup.
+pub fn bounded_hints(terms: [str]) -> Vec<str> {
+    let cap = if terms.len() < MAX_HINT_COUNT { terms.len() } else { MAX_HINT_COUNT }
+    let result: Vec<str> = Vec.with_capacity(cap)
+    let seen: Set<str> = Set.new()
+    let total_graphemes: u64 = 0u64
+
+    for raw_term in terms {
+        let term = truncate_hint(raw_term)
+        if term.is_empty() {
+            continue
+        }
+        let key = if std.text.is_ascii(term) {
+            std.text.ascii_lower_str(term)
+        } else {
+            std.text.lower(to_nfc(term))
+        }
+        if !seen.insert(move key) {
+            continue
+        }
+        let sep_cost: u64 = if result.is_empty() { 0u64 } else { 2u64 }
+        let cost = std.text.grapheme_count(term) + sep_cost
+        if total_graphemes + cost > MAX_HINT_TOTAL_LENGTH {
+            continue
+        }
+        result.push(move term)
+        total_graphemes += cost
+        if result.len() == MAX_HINT_COUNT {
+            break
+        }
+    }
+    result
+}
