@@ -1,0 +1,132 @@
+namespace utter_audio
+
+priv const WINDOW_SAMPLES: u64 = 160
+priv const PAUSE_SAMPLES: u64 = 5600
+priv const MINIMUM_SAMPLES: u64 = 32000
+priv const MAXIMUM_SAMPLES: u64 = 240000
+priv const BASE_SILENCE_THRESHOLD: f32 = 0.012
+priv const AMBIENT_CEILING: f32 = 0.045
+priv const INITIAL_NOISE_FLOOR: f32 = 0.005
+priv const NOISE_FLOOR_MULTIPLIER: f32 = 1.8
+priv const SPEECH_LEVEL_RATIO: f32 = 0.25
+priv const SPEECH_LEVEL_DECAY: f32 = 0.995
+priv const NOISE_FLOOR_DECAY_KEEP: f32 = 0.8
+priv const NOISE_FLOOR_DECAY_NEW: f32 = 0.2
+priv const NOISE_FLOOR_RISE_KEEP: f32 = 0.95
+priv const NOISE_FLOOR_RISE_NEW: f32 = 0.05
+
+/// Splits live 16 kHz mono Float32 audio into WAV chunks on post-speech pauses,
+/// dropping trailing silence and padding short speech tails.
+pub struct CloudAudioChunker {
+    priv samples: Vec<i16>,
+    priv energy: f32,
+    priv window_count: u64,
+    priv quiet_samples: u64,
+    priv heard_speech: bool,
+    priv noise_floor: f32,
+    priv speech_level: f32,
+}
+
+pub fn CloudAudioChunker.new() -> CloudAudioChunker {
+    CloudAudioChunker {
+        samples: Vec.with_capacity(MINIMUM_SAMPLES + PAUSE_SAMPLES),
+        energy: 0.0,
+        window_count: 0,
+        quiet_samples: 0,
+        heard_speech: false,
+        noise_floor: INITIAL_NOISE_FLOOR,
+        speech_level: 0.0,
+    }
+}
+
+priv fn pause_threshold(c: CloudAudioChunker) -> f32 {
+    let adaptive = std.f32.max(c.noise_floor * NOISE_FLOOR_MULTIPLIER, c.speech_level * SPEECH_LEVEL_RATIO)
+    let capped = std.f32.min(AMBIENT_CEILING, adaptive)
+    std.f32.max(BASE_SILENCE_THRESHOLD, capped)
+}
+
+priv fn reset_chunk(mut c: CloudAudioChunker) {
+    c.samples.clear()
+    c.energy = 0.0
+    c.window_count = 0
+    c.quiet_samples = 0
+    c.heard_speech = false
+}
+
+priv fn take_chunk(mut c: CloudAudioChunker) -> Vec<u8> {
+    let wav = encode_pcm16_wav(c.samples, SAMPLE_RATE)
+    reset_chunk(mut c)
+    wav
+}
+
+priv fn process_window(mut c: CloudAudioChunker, rms: f32, mut chunks: Vec<Vec<u8>>) {
+    if rms >= pause_threshold(c) {
+        c.heard_speech = true
+        c.quiet_samples = 0
+        c.speech_level = if c.speech_level == 0.0 {
+            rms
+        } else {
+            std.f32.max(rms, c.speech_level * SPEECH_LEVEL_DECAY)
+        }
+    } else {
+        c.quiet_samples = c.quiet_samples + WINDOW_SAMPLES
+        if rms < c.noise_floor {
+            c.noise_floor = NOISE_FLOOR_DECAY_KEEP * c.noise_floor + NOISE_FLOOR_DECAY_NEW * rms
+        } else if rms <= AMBIENT_CEILING {
+            c.noise_floor = NOISE_FLOOR_RISE_KEEP * c.noise_floor + NOISE_FLOOR_RISE_NEW * rms
+        }
+    }
+
+    if c.samples.len() >= MAXIMUM_SAMPLES
+        || (c.heard_speech && c.samples.len() >= MINIMUM_SAMPLES && c.quiet_samples >= PAUSE_SAMPLES)
+    {
+        chunks.push(take_chunk(mut c))
+    }
+}
+
+/// Appends 16 kHz mono Float32 samples and returns any completed WAV chunks.
+pub fn CloudAudioChunker.append(mut c: CloudAudioChunker, samples: [f32]) -> Vec<Vec<u8>> {
+    let chunks: Vec<Vec<u8>> = []
+    for i in 0..samples.len() {
+        let raw = samples[i]
+        let value: f32 = if std.f32.is_finite(raw) {
+            std.f32.clamp(raw, -1.0, 1.0)
+        } else {
+            0.0
+        }
+        c.samples.push(std.f32.round(value * 32767.0).to_i16())
+        c.energy = c.energy + value * value
+        c.window_count = c.window_count + 1
+        if c.window_count == WINDOW_SAMPLES {
+            let rms = std.f32.sqrt(c.energy / WINDOW_SAMPLES.to_f32())
+            c.energy = 0.0
+            c.window_count = 0
+            process_window(mut c, rms, mut chunks)
+        }
+    }
+    chunks
+}
+
+/// Finalizes the remaining audio tail, dropping pure silence and padding short speech tails to `MINIMUM_UPLOAD_SAMPLES`.
+pub fn CloudAudioChunker.finish(mut c: CloudAudioChunker) -> Option<Vec<u8>> {
+    if c.samples.is_empty() {
+        return .None
+    }
+    if c.window_count > 0 {
+        let rms = std.f32.sqrt(c.energy / c.window_count.to_f32())
+        if rms >= pause_threshold(c) {
+            c.heard_speech = true
+        }
+    }
+    if !c.heard_speech {
+        reset_chunk(mut c)
+        return .None
+    }
+    if c.samples.len() < MINIMUM_UPLOAD_SAMPLES {
+        c.samples.reserve(MINIMUM_UPLOAD_SAMPLES - c.samples.len())
+        while c.samples.len() < MINIMUM_UPLOAD_SAMPLES {
+            c.samples.push(0i16)
+        }
+    }
+    .Some(take_chunk(mut c))
+}

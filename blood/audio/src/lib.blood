@@ -1,1 +1,75 @@
 namespace utter_audio
+
+pub const SAMPLE_RATE: u32 = 16000
+pub const MINIMUM_UPLOAD_SAMPLES: u64 = 2400
+
+priv const INT16_SCALE: f32 = 32767.0
+priv const METER_GAIN: f32 = 6.0
+priv const WAV_HEADER_BYTES: u64 = 44
+
+/// Converts one Float32 sample to clamped signed 16-bit PCM, matching Swift `.rounded()`.
+priv fn sample_f32_to_i16(sample: f32) -> i16 {
+    let clamped: f32 = if std.f32.is_finite(sample) {
+        std.f32.clamp(sample, -1.0, 1.0)
+    } else {
+        0.0
+    }
+    std.f32.round(clamped * INT16_SCALE).to_i16()
+}
+
+/// Converts Float32 PCM samples to clamped Int16 PCM (non-finite -> 0, clamp [-1, 1], round half away from zero).
+pub fn float32_to_int16_clamped(input: [f32], mut out: [i16]) requires out.len() >= input.len() {
+    for i in 0..input.len() {
+        out[i] = sample_f32_to_i16(input[i])
+    }
+}
+
+/// Computes root-mean-square amplitude over Float32 samples (returns 0.0 for empty; treats non-finite as 0.0).
+pub fn compute_rms_f32(samples: [f32]) -> f32 {
+    let n = samples.len()
+    if n == 0 {
+        return 0.0
+    }
+    let sum: f64 = 0.0
+    for i in 0..n {
+        let s = samples[i]
+        if std.f32.is_finite(s) {
+            let d = s.to_f64()
+            sum = sum + d * d
+        }
+    }
+    std.f64.sqrt(sum / n.to_f64()).to_f32()
+}
+
+/// Computes normalized UI microphone meter level in [0.0, 1.0] (`min(1.0, rms * 6.0)`).
+pub fn compute_meter_level(samples: [f32]) -> f32 {
+    let rms = compute_rms_f32(samples)
+    std.f32.min(1.0, rms * METER_GAIN)
+}
+
+/// Encodes mono signed 16-bit little-endian PCM samples with a 44-byte RIFF/WAVE header.
+pub fn encode_pcm16_wav(samples: [i16], sample_rate: u32) -> Vec<u8> {
+    let pcm_byte_count: u64 = samples.len() * 2
+    let data_size: u32 = pcm_byte_count.to_u32()
+    let riff_size: u32 = (36 + pcm_byte_count).to_u32()
+    let byte_rate: u32 = (sample_rate.to_u64() * 2).to_u32()
+
+    let out: Vec<u8> = Vec.with_capacity(WAV_HEADER_BYTES + pcm_byte_count)
+    out.push_str("RIFF")
+    out.push_u32_le(riff_size)
+    out.push_str("WAVEfmt ")
+    out.push_u32_le(16u32)
+    out.push_u16_le(1u16)
+    out.push_u16_le(1u16)
+    out.push_u32_le(sample_rate)
+    out.push_u32_le(byte_rate)
+    out.push_u16_le(2u16)
+    out.push_u16_le(16u16)
+    out.push_str("data")
+    out.push_u32_le(data_size)
+
+    for i in 0..samples.len() {
+        out.push_u16_le(samples[i].to_u16())
+    }
+    out
+}
