@@ -1,0 +1,6 @@
+namespace utter_core
+
+@export("utter_core_version")
+pub fn version() -> u32 {
+    1u32
+}

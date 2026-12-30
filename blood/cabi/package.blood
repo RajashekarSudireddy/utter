@@ -1,0 +1,16 @@
+Package {
+    name: "utter_core"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep { name: "utter_hotkey" },
+        Dep { name: "utter_dictionary" },
+        Dep { name: "utter_audio" },
+        Dep { name: "utter_cleanup" },
+        Dep { name: "utter_openrouter" },
+        Dep { name: "utter_state" },
+    ]
+    ffi: Ffi {
+        symbols: ["utter_*"]
+    }
+}

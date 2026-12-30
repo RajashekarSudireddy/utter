@@ -8,3 +8,5 @@ signing.xcconfig
 dist/
 build/
 *.dmg
+.blood/
+blood/.blood/
