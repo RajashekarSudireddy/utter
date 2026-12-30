@@ -1,1 +1,193 @@
 namespace utter_openrouter
+
+pub const ENGLISH_PROMPT: str = "Transcribe and translate the spoken audio into fluent English. Always output English text only, even when the speaker uses another language or mixes languages."
+
+@derive(Copy, Eq, Show)
+pub enum ErrorKind {
+    Message,
+    Permanent,
+    Timeout,
+}
+
+@derive(Eq, Show)
+pub struct OpenRouterError {
+    pub kind: ErrorKind,
+    pub message: str,
+}
+
+pub fn normalize_api_key(key: str) -> str {
+    let bytes: [u8] = key
+    let n: u64 = bytes.len
+    let needs_strip: bool = for i in 0u64..n {
+        let b: u8 = bytes[i]
+        if b >= 128u8 || b == 32u8 || (b >= 9u8 && b <= 13u8) {
+            break true
+        }
+    } else {
+        false
+    }
+    if !needs_strip {
+        return key.clone()
+    }
+    let out: std.text.Builder = std.text.Builder.new()
+    let pos: u64 = 0u64
+    while pos < n {
+        let d: std.text.Decoded = std.text.decode_char(key, pos)
+        if !std.text.is_whitespace(d.c) {
+            out.push_char(d.c)
+        }
+        pos += d.len
+    }
+    out.finish()
+}
+
+pub fn validate_endpoint_url(value: str) -> bool {
+    let prefix: str = "https://openrouter.ai"
+    if !value.starts_with(prefix) {
+        return false
+    }
+    let bytes: [u8] = value
+    let n: u64 = bytes.len
+    let prefix_len: u64 = prefix.len()
+    if n > prefix_len {
+        let sep: u8 = bytes[prefix_len]
+        if sep != 47u8 && sep != 63u8 && sep != 35u8 {
+            return false
+        }
+    }
+    let has_non_ascii: bool = false
+    for i in 0u64..n {
+        let b: u8 = bytes[i]
+        if b <= 32u8 || b == 127u8 || b == 92u8 {
+            return false
+        }
+        if b >= 128u8 {
+            has_non_ascii = true
+        }
+    }
+    if has_non_ascii {
+        let pos: u64 = 0u64
+        while pos < n {
+            let d: std.text.Decoded = std.text.decode_char(value, pos)
+            if std.text.is_whitespace(d.c) {
+                return false
+            }
+            pos += d.len
+        }
+    }
+    let parsed: Option<std.url.Url> = try {
+        .Some(std.url.parse(value)?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+    let .Some(u) = parsed else { return false }
+    u.scheme == "https" && u.host == "openrouter.ai" && u.userinfo.is_empty() && (u.port is .None)
+}
+
+pub fn provider_prompt(bounded_hints: [str]) -> str {
+    if bounded_hints.len == 0u64 {
+        return ENGLISH_PROMPT.clone()
+    }
+    let out: std.text.Builder = std.text.Builder.new()
+    out.push_str(ENGLISH_PROMPT)
+    out.push_str(" Expected vocabulary: ")
+    for i in 0u64..bounded_hints.len {
+        if i > 0u64 {
+            out.push_str(", ")
+        }
+        out.push_str(bounded_hints[i])
+    }
+    out.finish()
+}
+
+priv struct ApiErrorPayload {
+    message: Option<str>,
+    code: Option<i64>,
+}
+
+priv fn trim_unicode_ws(s: str) -> str {
+    let n: u64 = s.len()
+    let start: u64 = 0u64
+    while start < n {
+        let d: std.text.Decoded = std.text.decode_char(s, start)
+        if !std.text.is_whitespace(d.c) {
+            break
+        }
+        start += d.len
+    }
+    if start == n {
+        return ""
+    }
+    let end: u64 = n
+    while end > start {
+        let prev: u64 = std.text.char_start_before(s, end)
+        let d: std.text.Decoded = std.text.decode_char(s, prev)
+        if !std.text.is_whitespace(d.c) {
+            break
+        }
+        end = prev
+    }
+    s[start..end].clone()
+}
+
+priv fn parse_error_code(node: std.json.DocNode) -> Option<i64> {
+    if node.is_null() {
+        return .None
+    }
+    if node.as_i64() is .Some(n) {
+        return .Some(n)
+    }
+    if node.as_str() is .Some(s) {
+        return try {
+            .Some(std.num.parse_i64(s)?)
+        } catch {
+            std.Malformed { .. } | std.Overflow { .. } => .None,
+        }
+    }
+    .None
+}
+
+priv fn decode_api_error_node(err_node: std.json.DocNode) -> Option<ApiErrorPayload> {
+    if !err_node.is_object() {
+        return .None
+    }
+    let message: Option<str> = match err_node.get("message") {
+        .None => .None,
+        .Some(msg_node) => {
+            if msg_node.is_null() {
+                .None
+            } else if msg_node.as_str() is .Some(s) {
+                .Some(s)
+            } else {
+                return .None
+            }
+        }
+    }
+    let code: Option<i64> = match err_node.get("code") {
+        .None => .None,
+        .Some(code_node) => parse_error_code(code_node),
+    }
+    .Some(ApiErrorPayload { message, code })
+}
+
+priv fn extract_trimmed_api_error_message(data: [u8]) -> Option<str> {
+    let doc_opt: Option<std.json.Doc> = try {
+        .Some(std.json.Doc.parse_bytes(data)?)
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+    let .Some(doc) = doc_opt else { return .None }
+    let root: std.json.DocNode = doc.root()
+    if !root.is_object() {
+        return .None
+    }
+    let .Some(err_node) = root.get("error") else { return .None }
+    let .Some(payload) = decode_api_error_node(err_node) else { return .None }
+    let .Some(raw_msg) = payload.message else { return .None }
+    let trimmed: str = trim_unicode_ws(raw_msg)
+    if trimmed.is_empty() {
+        .None
+    } else {
+        .Some(trimmed)
+    }
+}

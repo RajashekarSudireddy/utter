@@ -1,0 +1,817 @@
+namespace utter_openrouter
+
+// ---------------------------------------------------------------------------
+// Common helpers: normalize_api_key, validate_endpoint_url, provider_prompt
+// ---------------------------------------------------------------------------
+
+test "normalize_api_key strips ASCII and Unicode whitespace and newlines" {
+    assert normalize_api_key("") == ""
+    assert normalize_api_key("sk-or-v1-secret") == "sk-or-v1-secret"
+    assert normalize_api_key("  test-\r\nkey\t\n") == "test-key"
+    assert normalize_api_key(" sk-or-\r\nsecret\nkey ") == "sk-or-secretkey"
+    assert normalize_api_key(" \r\n\t ") == ""
+    assert normalize_api_key("  sk-or-v1-draft\nkey  ") == "sk-or-v1-draftkey"
+    // Non-breaking space (U+00A0), NEL (U+0085), em space (U+2003),
+    // line/paragraph separators (U+2028/U+2029), ideographic space (U+3000)
+    assert normalize_api_key("sk\u{00A0}-\u{0085}or\u{2003}v1\u{2028}key\u{2029}\u{3000}") == "sk-orv1key"
+}
+
+test "validate_endpoint_url accepts only exact https openrouter.ai endpoints" {
+    assert validate_endpoint_url("https://openrouter.ai")
+    assert validate_endpoint_url("https://openrouter.ai/")
+    assert validate_endpoint_url("https://openrouter.ai/api/v1/audio/transcriptions")
+    assert validate_endpoint_url("https://openrouter.ai/api/v1/chat/completions")
+    assert validate_endpoint_url("https://openrouter.ai/api/v1/models")
+    assert validate_endpoint_url("https://openrouter.ai/api/v1/models?output_modalities=transcription")
+    assert validate_endpoint_url("https://openrouter.ai/api/v1/key")
+    assert validate_endpoint_url("https://openrouter.ai?foo=bar")
+    assert validate_endpoint_url("https://openrouter.ai#section")
+
+    assert !validate_endpoint_url("")
+    assert !validate_endpoint_url("http://openrouter.ai")
+    assert !validate_endpoint_url("http://openrouter.ai/api/v1/models")
+    assert !validate_endpoint_url("ftp://openrouter.ai/api/v1/models")
+    assert !validate_endpoint_url("HTTPS://openrouter.ai/api/v1/models")
+    assert !validate_endpoint_url("https://OPENROUTER.AI/api/v1/models")
+    assert !validate_endpoint_url("https://openrouter.ai.evil.com/api")
+    assert !validate_endpoint_url("https://sub.openrouter.ai/api")
+    assert !validate_endpoint_url("https://evil.com/openrouter.ai")
+    assert !validate_endpoint_url("https://user@openrouter.ai/api")
+    assert !validate_endpoint_url("https://user:pass@openrouter.ai/api")
+    assert !validate_endpoint_url("https://openrouter.ai@evil.com/api")
+    assert !validate_endpoint_url("https://openrouter.ai:443")
+    assert !validate_endpoint_url("https://openrouter.ai:443/api/v1/models")
+    assert !validate_endpoint_url("https://openrouter.ai:8443/api/v1/models")
+    assert !validate_endpoint_url("https://openrouter.ai:/api/v1/models")
+    assert !validate_endpoint_url("https://openrouter.ai\\evil.com")
+    assert !validate_endpoint_url("https://openrouter.ai/api\\foo")
+    assert !validate_endpoint_url(" https://openrouter.ai/api/v1/models ")
+    assert !validate_endpoint_url("https://openrouter.ai/api with space")
+    assert !validate_endpoint_url("https://openrouter.ai:0/")
+    assert !validate_endpoint_url("https://openrouter.ai/api\u{00A0}")
+    assert !validate_endpoint_url("https://openrouter.ai/api\nfoo")
+}
+
+test "provider_prompt returns base prompt or appends joined hints" {
+    let empty: Vec<str> = Vec.new<str>()
+    assert provider_prompt(empty) == ENGLISH_PROMPT
+
+    let one: Vec<str> = ["Utter"]
+    let expected_one: str = "${ENGLISH_PROMPT} Expected vocabulary: Utter"
+    assert provider_prompt(one) == expected_one
+
+    let two: Vec<str> = ["Utter", "SwiftData"]
+    let expected_two: str = "${ENGLISH_PROMPT} Expected vocabulary: Utter, SwiftData"
+    assert provider_prompt(two) == expected_two
+}
+
+// ---------------------------------------------------------------------------
+// OpenRouterTests.swift parity (Transcription)
+// ---------------------------------------------------------------------------
+
+test "transcription request uses documented JSON, raw base64 without slash escaping, and provider prompt" {
+    let (trimmed_model, sanitized_key) = validate_transcription_inputs("openai/gpt-4o-mini-transcribe", "secret")?
+    assert trimmed_model == "openai/gpt-4o-mini-transcribe"
+    assert sanitized_key == "secret"
+
+    // Audio bytes [0, 1, 2, 255] -> base64 "AAEC/w==" (contains '/'!)
+    let audio: Vec<u8> = [0u8, 1u8, 2u8, 255u8]
+    let hints: Vec<str> = ["Utter", "SwiftData"]
+    let prompt: str = provider_prompt(hints)
+    let body_vec: Vec<u8> = build_transcription_body(audio, "wav", trimmed_model, .None, .Some(prompt))
+
+    // Verify raw JSON bytes do NOT escape '/' as '\/' in base64 payload
+    let body_str: str = std.text.from_utf8_slice(body_vec)?
+    assert body_str.contains("\"data\":\"AAEC/w==\"")
+    assert !body_str.contains("\\/")
+
+    let root: std.json.Cursor = std.json.Cursor.new(body_vec)
+    assert root.field("model")?.as_str()? == "openai/gpt-4o-mini-transcribe"
+    assert root.field("response_format")?.as_str()? == "json"
+    let input: std.json.Cursor = root.field("input_audio")?
+    assert input.field("data")?.as_str()? == "AAEC/w=="
+    assert input.field("format")?.as_str()? == "wav"
+    let provider: std.json.Cursor = root.field("provider")?
+    let options: std.json.Cursor = provider.field("options")?
+    let openai: std.json.Cursor = options.field("openai")?
+    let want_prompt: str = "${ENGLISH_PROMPT} Expected vocabulary: Utter, SwiftData"
+    assert openai.field("prompt")?.as_str()? == want_prompt
+    assert options.get_field("groq")? is .None
+    assert root.get_field("prompt")? is .None
+    assert root.get_field("language")? is .None
+}
+
+test "transcription absent hints omitted for unsupported provider and sent as english prompt for openai and groq" {
+    let empty_audio: Vec<u8> = Vec.new<u8>()
+    let other_body: Vec<u8> = build_transcription_body(
+        empty_audio,
+        "wav",
+        "other/model",
+        .None,
+        .Some(ENGLISH_PROMPT),
+    )
+    let other_root: std.json.Cursor = std.json.Cursor.new(other_body)
+    assert other_root.get_field("provider")? is .None
+    assert other_root.field("input_audio")?.field("data")?.as_str()? == ""
+
+    let openai_body: Vec<u8> = build_transcription_body(
+        empty_audio,
+        "wav",
+        "openai/gpt-4o-mini-transcribe",
+        .None,
+        .Some(ENGLISH_PROMPT),
+    )
+    let openai_root: std.json.Cursor = std.json.Cursor.new(openai_body)
+    assert openai_root.field("provider")?.field("options")?.field("openai")?.field("prompt")?.as_str()? == ENGLISH_PROMPT
+
+    let groq_body: Vec<u8> = build_transcription_body(
+        empty_audio,
+        "wav",
+        "groq/whisper-large-v3",
+        .None,
+        .Some(ENGLISH_PROMPT),
+    )
+    let groq_root: std.json.Cursor = std.json.Cursor.new(groq_body)
+    let groq_opts: std.json.Cursor = groq_root.field("provider")?.field("options")?
+    assert groq_opts.field("groq")?.field("prompt")?.as_str()? == ENGLISH_PROMPT
+    assert groq_opts.get_field("openai")? is .None
+
+    // Passing .None for provider_prompt_opt omits provider even for openai/
+    let no_prompt_body: Vec<u8> = build_transcription_body(
+        empty_audio,
+        "wav",
+        "openai/gpt-4o-mini-transcribe",
+        .None,
+        .None,
+    )
+    let no_prompt_root: std.json.Cursor = std.json.Cursor.new(no_prompt_body)
+    assert no_prompt_root.get_field("provider")? is .None
+}
+
+test "transcription language is sent alongside provider hints without unsupported routing" {
+    let empty_audio: Vec<u8> = Vec.new<u8>()
+    let hints: Vec<str> = ["Utter"]
+    let body: Vec<u8> = build_transcription_body(
+        empty_audio,
+        "wav",
+        "openai/gpt-4o-mini-transcribe",
+        .Some("en"),
+        .Some(provider_prompt(hints)),
+    )
+    let root: std.json.Cursor = std.json.Cursor.new(body)
+    assert root.field("language")?.as_str()? == "en"
+    let provider: std.json.Cursor = root.field("provider")?
+    assert provider.get_field("options")? is .Some(_)
+    assert provider.get_field("sort")? is .None
+    assert root.get_field("stream")? is .None
+}
+
+test "transcription trims model and language and strips embedded key newlines" {
+    let (trimmed_model, sanitized_key) = validate_transcription_inputs(
+        "  openai/gpt-4o-mini-transcribe \n",
+        " sk-or-\r\nsecret\nkey ",
+    )?
+    assert trimmed_model == "openai/gpt-4o-mini-transcribe"
+    assert sanitized_key == "sk-or-secretkey"
+
+    let audio: Vec<u8> = [1u8, 2u8]
+    let hints: Vec<str> = ["Utter"]
+    let body: Vec<u8> = build_transcription_body(
+        audio,
+        "wav",
+        trimmed_model,
+        .Some(" en \n"),
+        .Some(provider_prompt(hints)),
+    )
+    let root: std.json.Cursor = std.json.Cursor.new(body)
+    assert root.field("model")?.as_str()? == "openai/gpt-4o-mini-transcribe"
+    assert root.field("language")?.as_str()? == "en"
+    let want_prompt: str = "${ENGLISH_PROMPT} Expected vocabulary: Utter"
+    assert root.field("provider")?.field("options")?.field("openai")?.field("prompt")?.as_str()? == want_prompt
+
+    // Whitespace-only language is omitted
+    let blank_lang_body: Vec<u8> = build_transcription_body(
+        audio,
+        "wav",
+        trimmed_model,
+        .Some(" \t\n "),
+        .None,
+    )
+    let blank_root: std.json.Cursor = std.json.Cursor.new(blank_lang_body)
+    assert blank_root.get_field("language")? is .None
+}
+
+test "transcription no key or model returns actionable permanent error" {
+    assert validate_transcription_inputs("model", " \r\n ") == .Err(OpenRouterError {
+        kind: .Permanent,
+        message: "Add your OpenRouter API key in Settings.",
+    })
+    assert validate_transcription_inputs(" \n ", "key") == .Err(OpenRouterError {
+        kind: .Permanent,
+        message: "Choose a transcription model in Settings.",
+    })
+}
+
+test "transcription decoder ignores optional usage and surfaces HTTP 200 error payload" {
+    let ok_json: [u8] = r#"{"text":"Hello","usage":{"seconds":1}}"#
+    assert decode_transcription_response(200i32, ok_json) == .Ok("Hello")
+
+    let empty_text_json: [u8] = r#"{"text":""}"#
+    assert decode_transcription_response(200i32, empty_text_json) == .Ok("")
+
+    let empty_obj: [u8] = "{}"
+    assert decode_transcription_response(200i32, empty_obj) == .Err(OpenRouterError {
+        kind: .Message,
+        message: "OpenRouter returned an unreadable transcript. Try again.",
+    })
+
+    let err_str_code: [u8] = r#"{"error":{"message":"Audio file is too short","code":"audio_too_short"}}"#
+    assert decode_transcription_response(200i32, err_str_code) == .Err(OpenRouterError {
+        kind: .Message,
+        message: "OpenRouter request failed: Audio file is too short",
+    })
+
+    // Embedded integer and string 401/402/403 codes classify as Permanent
+    let err_401_int: [u8] = r#"{"error":{"message":"bad key","code":401}}"#
+    assert decode_transcription_response(200i32, err_401_int) == .Err(OpenRouterError {
+        kind: .Permanent,
+        message: "OpenRouter rejected the API key. Update it in Settings.",
+    })
+    let err_401_str: [u8] = r#"{"error":{"code":"401"}}"#
+    assert decode_transcription_response(200i32, err_401_str) == .Err(OpenRouterError {
+        kind: .Permanent,
+        message: "OpenRouter rejected the API key. Update it in Settings.",
+    })
+    let err_402_int: [u8] = r#"{"error":{"code":402}}"#
+    assert decode_transcription_response(200i32, err_402_int) == .Err(OpenRouterError {
+        kind: .Permanent,
+        message: "OpenRouter is out of credits. Add credits to your account.",
+    })
+    let err_402_str: [u8] = r#"{"error":{"message":"out","code":"402"}}"#
+    assert decode_transcription_response(200i32, err_402_str) == .Err(OpenRouterError {
+        kind: .Permanent,
+        message: "OpenRouter is out of credits. Add credits to your account.",
+    })
+    let err_403_int: [u8] = r#"{"error":{"message":"Forbidden model","code":403}}"#
+    assert decode_transcription_response(200i32, err_403_int) == .Err(OpenRouterError {
+        kind: .Permanent,
+        message: "OpenRouter request failed: Forbidden model",
+    })
+    let err_403_str: [u8] = r#"{"error":{"message":"Forbidden model","code":"403"}}"#
+    assert decode_transcription_response(200i32, err_403_str) == .Err(OpenRouterError {
+        kind: .Permanent,
+        message: "OpenRouter request failed: Forbidden model",
+    })
+    let err_403_empty: [u8] = r#"{"error":{"code":403}}"#
+    assert decode_transcription_response(200i32, err_403_empty) == .Err(OpenRouterError {
+        kind: .Message,
+        message: "OpenRouter returned an unreadable transcript. Try again.",
+    })
+    let bad_json: [u8] = "not JSON"
+    assert decode_transcription_response(200i32, bad_json) == .Err(OpenRouterError {
+        kind: .Message,
+        message: "OpenRouter returned an unreadable transcript. Try again.",
+    })
+}
+
+test "transcription status errors are clear and classify permanent failures" {
+    let payload: [u8] = r#"{"error":{"message":"Provider returned 400"}}"#
+    let statuses: [i32; 6] = [401i32, 402i32, 403i32, 408i32, 500i32, 504i32]
+    for status in statuses {
+        let res: Result<str, OpenRouterError> = decode_transcription_response(status, payload)
+        let .Err(err) = res else { assert false; return }
+        assert !err.message.is_empty()
+        let expect_permanent: bool = status == 401i32 || status == 402i32 || status == 403i32
+        assert (err.kind == .Permanent) == expect_permanent
+        match status {
+            401i32 => assert err.message == "OpenRouter rejected the API key. Update it in Settings.",
+            402i32 => assert err.message == "OpenRouter is out of credits. Add credits to your account.",
+            403i32 => assert err.message == "OpenRouter request failed (HTTP 403): Provider returned 400",
+            408i32 | 504i32 => assert err.message == "Transcription timed out. Try a shorter recording.",
+            _ => assert err.message == "OpenRouter request failed (HTTP $status): Provider returned 400",
+        }
+    }
+}
+
+test "transcription status errors include provider error message" {
+    let payload: [u8] = r#"{"error":{"message":"Provider returned 400","code":400}}"#
+    let statuses: [i32; 4] = [400i32, 413i32, 429i32, 500i32]
+    for status in statuses {
+        let res: Result<str, OpenRouterError> = decode_transcription_response(status, payload)
+        assert res == .Err(OpenRouterError {
+            kind: .Message,
+            message: "OpenRouter request failed (HTTP $status): Provider returned 400",
+        })
+    }
+}
+
+test "transcription status errors fall back for missing error message" {
+    let payloads: [str; 5] = [
+        "",
+        "not JSON",
+        "{}",
+        r#"{"error":{}}"#,
+        "{\"error\":{\"message\":\" \\n\"}}",
+    ]
+    for raw in payloads {
+        let bytes: [u8] = raw
+        assert decode_transcription_response(400i32, bytes) == .Err(OpenRouterError {
+            kind: .Message,
+            message: "OpenRouter request failed (HTTP 400). Try again.",
+        })
+        assert validate_transcription_status(403i32, bytes) == .Err(OpenRouterError {
+            kind: .Permanent,
+            message: "OpenRouter request failed (HTTP 403). Try again.",
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// OpenRouterKeyTests.swift parity (KeyInfo)
+// ---------------------------------------------------------------------------
+
+test "key info decodes usage and remaining limit" {
+    let payload: [u8] = r#"{"data":{"usage":2.5,"limit_remaining":7.5}}"#
+    let info: KeyInfo = decode_key_info(200i32, payload)?
+    assert info.usage == 2.5f64
+    assert info.limit_remaining == .Some(7.5f64)
+}
+
+test "key info decodes unlimited key and zero credits" {
+    let unlimited_payload: [u8] = r#"{"data":{"usage":0,"limit_remaining":null}}"#
+    let unlimited: KeyInfo = decode_key_info(200i32, unlimited_payload)?
+    assert unlimited.usage == 0.0f64
+    assert unlimited.limit_remaining is .None
+
+    let absent_limit_payload: [u8] = r#"{"data":{"usage":1.25}}"#
+    let absent: KeyInfo = decode_key_info(200i32, absent_limit_payload)?
+    assert absent.usage == 1.25f64
+    assert absent.limit_remaining is .None
+
+    let empty_payload: [u8] = r#"{"data":{"usage":10,"limit_remaining":0}}"#
+    let empty: KeyInfo = decode_key_info(200i32, empty_payload)?
+    assert empty.usage == 10.0f64
+    assert empty.limit_remaining == .Some(0.0f64)
+}
+
+test "key info rejects invalid responses and HTTP failures" {
+    let empty_obj: [u8] = "{}"
+    assert decode_key_info(200i32, empty_obj) == .Err(OpenRouterError {
+        kind: .Message,
+        message: "OpenRouter returned unreadable key information. Try again.",
+    })
+
+    let invalid_usage: [u8] = r#"{"data":{"usage":"invalid"}}"#
+    assert decode_key_info(200i32, invalid_usage) == .Err(OpenRouterError {
+        kind: .Message,
+        message: "OpenRouter returned unreadable key information. Try again.",
+    })
+
+    let invalid_limit: [u8] = r#"{"data":{"usage":1.0,"limit_remaining":"bad"}}"#
+    assert decode_key_info(200i32, invalid_limit) == .Err(OpenRouterError {
+        kind: .Message,
+        message: "OpenRouter returned unreadable key information. Try again.",
+    })
+
+    let err_payload: [u8] = r#"{"error":{"message":"Service unavailable"}}"#
+    let statuses: [i32; 4] = [401i32, 402i32, 429i32, 500i32]
+    for status in statuses {
+        let res: Result<KeyInfo, OpenRouterError> = decode_key_info(status, err_payload)
+        let .Err(err) = res else { assert false; return }
+        assert !err.message.is_empty()
+        match status {
+            401i32 => {
+                assert err.kind == .Permanent
+                assert err.message.contains("rejected the API key")
+            }
+            402i32 => {
+                assert err.kind == .Permanent
+                assert err.message == "OpenRouter is out of credits. Add credits to your account."
+            }
+            _ => {
+                assert err.kind == .Message
+                assert err.message == "OpenRouter request failed (HTTP $status): Service unavailable"
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// OpenRouterCleanupTests.swift parity (Cleanup)
+// ---------------------------------------------------------------------------
+
+test "cleanup request uses selected model, trims inputs, and includes non-reasoning fields" {
+    let (trimmed_model, sanitized_key) = validate_cleanup_inputs("  custom/model \n", " test-\r\nkey ")?
+    assert trimmed_model == "custom/model"
+    assert sanitized_key == "test-key"
+
+    let text: str = "um hello"
+    let sys: str = "System tone instructions"
+    let usr: str = "<UTTER_DATA_TRANSCRIPT>\num hello\n</UTTER_DATA_TRANSCRIPT>"
+    let body: Vec<u8> = build_cleanup_body(text, sys, usr, trimmed_model, false)
+    let root: std.json.Cursor = std.json.Cursor.new(body)
+
+    assert root.field("model")?.as_str()? == "custom/model"
+    assert root.field("temperature")?.as_i64()? == 0i64
+    assert root.field("stream")?.as_bool()? == false
+    assert root.field("reasoning")?.field("enabled")?.as_bool()? == false
+    assert root.field("provider")?.field("sort")?.as_str()? == "latency"
+    let expected_tokens: i64 = (((text.len() + 2u64) / 3u64) * 2u64 + 1024u64).to_i64()
+    assert root.field("max_tokens")?.as_i64()? == expected_tokens
+
+    let messages: std.json.Cursor = root.field("messages")?
+    let m0: std.json.Cursor = messages.index(0u64)?
+    let m1: std.json.Cursor = messages.index(1u64)?
+    assert m0.field("role")?.as_str()? == "system"
+    assert m0.field("content")?.as_str()? == sys
+    assert m1.field("role")?.as_str()? == "user"
+    assert m1.field("content")?.as_str()? == usr
+    let doc: std.json.Doc = std.json.Doc.parse_bytes(body)?
+    let .Some(msgs_node) = doc.root().get("messages") else { assert false; return }
+    assert msgs_node.len() == 2u64
+}
+
+test "cleanup reasoning models get extra max_tokens headroom without disabling mandatory reasoning" {
+    let models: [str; 4] = [
+        "openai/o3-mini",
+        "deepseek/deepseek-r1",
+        "qwen/qwq-32b",
+        "qwen/qwen3-thinking",
+    ]
+    let text: str = "um git status"
+    let expected_tokens: i64 = (((text.len() + 2u64) / 3u64) * 2u64 + 2048u64).to_i64()
+    for model in models {
+        let body: Vec<u8> = build_cleanup_body(text, "sys", "usr", model, true)
+        let root: std.json.Cursor = std.json.Cursor.new(body)
+        assert root.field("model")?.as_str()? == model
+        assert root.get_field("reasoning")? is .None
+        assert root.get_field("temperature")? is .None
+        assert root.field("max_tokens")?.as_i64()? == expected_tokens
+    }
+
+    // Verify max_tokens caps at 16384 for long inputs
+    let long_text: str = std.text.repeat("a", 30000u64)
+    let long_body: Vec<u8> = build_cleanup_body(long_text, "sys", "usr", "custom/model", false)
+    let long_root: std.json.Cursor = std.json.Cursor.new(long_body)
+    assert long_root.field("max_tokens")?.as_i64()? == 16384i64
+}
+
+test "cleanup rejects missing key and model with Message errors" {
+    assert validate_cleanup_inputs("model", "  ") == .Err(OpenRouterError {
+        kind: .Message,
+        message: "Add your OpenRouter API key in Settings.",
+    })
+    assert validate_cleanup_inputs("", "key") == .Err(OpenRouterError {
+        kind: .Message,
+        message: "Choose a cleanup model in Settings.",
+    })
+    assert validate_cleanup_inputs(" \n\t ", "key") == .Err(OpenRouterError {
+        kind: .Message,
+        message: "Choose a cleanup model in Settings.",
+    })
+}
+
+test "cleanup decodes raw content preserving whitespace and surfaces HTTP 200 error" {
+    let code_json: [u8] = r#"{"choices":[{"message":{"content":"  myVariable()\n"},"finish_reason":"stop"}]}"#
+    assert decode_cleanup_response(200i32, code_json) == .Ok("  myVariable()\n")
+
+    // Delimiter stripping is owned by utter_cleanup; utter_openrouter returns raw content
+    let echoed_json: [u8] = r#"{"choices":[{"message":{"content":"<UTTER_DATA_TRANSCRIPT>\nHello world.\n</UTTER_DATA_TRANSCRIPT>"},"finish_reason":"stop"}]}"#
+    assert decode_cleanup_response(200i32, echoed_json) == .Ok("<UTTER_DATA_TRANSCRIPT>\nHello world.\n</UTTER_DATA_TRANSCRIPT>")
+
+    let err_json: [u8] = r#"{"error":{"message":"Provider overloaded"}}"#
+    assert decode_cleanup_response(200i32, err_json) == .Err(OpenRouterError {
+        kind: .Message,
+        message: "OpenRouter cleanup failed: Provider overloaded",
+    })
+
+    let err_empty_msg: [u8] = r#"{"error":{"message":"  \n "}}"#
+    assert decode_cleanup_response(200i32, err_empty_msg) == .Err(OpenRouterError {
+        kind: .Message,
+        message: "OpenRouter cleanup failed.",
+    })
+}
+
+test "cleanup rejects incomplete and error responses" {
+    let cases: [str; 8] = [
+        r#"{"choices":[{"message":{"content":""},"finish_reason":"stop"}]}"#,
+        "{\"choices\":[{\"message\":{\"content\":\" \\n\"},\"finish_reason\":\"stop\"}]}",
+        r#"{"choices":[{"message":{"content":null},"finish_reason":"stop"}]}"#,
+        r#"{"choices":[{"message":{"content":"partial"},"finish_reason":"length"}]}"#,
+        r#"{"choices":[{"message":{"content":"refused"},"finish_reason":"content_filter"}]}"#,
+        r#"{"choices":[]}"#,
+        r#"{"error":{"message":"provider error"}}"#,
+        "not JSON",
+    ]
+    for raw in cases {
+        let bytes: [u8] = raw
+        let res: Result<str, OpenRouterError> = decode_cleanup_response(200i32, bytes)
+        assert res.is_err()
+    }
+    // Verify exact error messages for unreadable vs incomplete
+    let bad_json: [u8] = "not JSON"
+    assert decode_cleanup_response(200i32, bad_json) == .Err(OpenRouterError {
+        kind: .Message,
+        message: "OpenRouter returned an unreadable cleanup response.",
+    })
+    let truncated: [u8] = r#"{"choices":[{"message":{"content":"partial"},"finish_reason":"length"}]}"#
+    assert decode_cleanup_response(200i32, truncated) == .Err(OpenRouterError {
+        kind: .Message,
+        message: "OpenRouter did not return a complete cleaned transcript.",
+    })
+}
+
+test "cleanup rejects HTTP errors with exact kinds and messages" {
+    let payload: [u8] = r#"{"error":{"message":"failure"}}"#
+    let statuses: [i32; 6] = [401i32, 402i32, 408i32, 429i32, 500i32, 504i32]
+    for status in statuses {
+        let res: Result<str, OpenRouterError> = decode_cleanup_response(status, payload)
+        let .Err(err) = res else { assert false; return }
+        match status {
+            401i32 => assert err == OpenRouterError {
+                kind: .Message,
+                message: "OpenRouter rejected the API key. Update it in Settings.",
+            },
+            402i32 => assert err == OpenRouterError {
+                kind: .Message,
+                message: "OpenRouter is out of credits.",
+            },
+            408i32 | 504i32 => assert err == OpenRouterError {
+                kind: .Timeout,
+                message: "Cleanup timed out.",
+            },
+            _ => assert err == OpenRouterError {
+                kind: .Message,
+                message: "OpenRouter cleanup failed (HTTP $status): failure",
+            },
+        }
+    }
+}
+
+test "cleanup status errors fall back for missing error message" {
+    let payloads: [str; 5] = [
+        "",
+        "not JSON",
+        "{}",
+        r#"{"error":{}}"#,
+        "{\"error\":{\"message\":\" \\n\"}}",
+    ]
+    for raw in payloads {
+        let bytes: [u8] = raw
+        assert decode_cleanup_response(400i32, bytes) == .Err(OpenRouterError {
+            kind: .Message,
+            message: "OpenRouter cleanup failed (HTTP 400).",
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// OpenRouterCatalogTests.swift parity (STT & Cleanup model catalogs)
+// ---------------------------------------------------------------------------
+
+test "cleanup catalog filters text output models and sorts case-insensitively by name" {
+    let payload: [u8] = r#"{"data":[{"id":"z/chat","name":"Zulu","architecture":{"output_modalities":["text"]}},{"id":"a/audio","name":"Audio","architecture":{"output_modalities":["audio"]}},{"id":"a/chat","name":"Alpha","architecture":{"output_modalities":["text","image"]}}]}"#
+    let models: Vec<RawCleanupModel> = decode_cleanup_models(200i32, payload)?
+    assert models.len() == 2u64
+    assert models[0u64].id == "a/chat"
+    assert models[0u64].name == "Alpha"
+    assert models[1u64].id == "z/chat"
+    assert models[1u64].name == "Zulu"
+}
+
+test "cleanup catalog decodes reasoning metadata and keeps models without architecture" {
+    let payload: [u8] = r#"{"data":[{"id":"vendor/opaque","name":"Opaque","supported_parameters":["reasoning"],"reasoning":{"mandatory":true}},{"id":"vendor/default-on","name":"alpha","reasoning":{"default_enabled":true}}]}"#
+    let models: Vec<RawCleanupModel> = decode_cleanup_models(200i32, payload)?
+    assert models.len() == 2u64
+    assert models[0u64] == RawCleanupModel {
+        id: "vendor/default-on",
+        name: "alpha",
+        reasoning_mandatory: false,
+        reasoning_default_enabled: true,
+        supports_reasoning_param: false,
+    }
+    assert models[1u64] == RawCleanupModel {
+        id: "vendor/opaque",
+        name: "Opaque",
+        reasoning_mandatory: true,
+        reasoning_default_enabled: false,
+        supports_reasoning_param: true,
+    }
+}
+
+test "stt catalog decodes models and sorts case-insensitively by name" {
+    let payload: [u8] = r#"{"data":[{"id":"z/stt","name":"zulu"},{"id":"a/stt","name":"Beta"},{"id":"b/stt","name":"alpha"}]}"#
+    let models: Vec<SttModel> = decode_stt_models(200i32, payload)?
+    assert models.len() == 3u64
+    assert models[0u64] == SttModel { id: "b/stt", name: "alpha" }
+    assert models[1u64] == SttModel { id: "a/stt", name: "Beta" }
+    assert models[2u64] == SttModel { id: "z/stt", name: "zulu" }
+
+    // HTTP error propagates via validate_transcription_status
+    let err_payload: [u8] = r#"{"error":{"message":"Bad request"}}"#
+    assert decode_stt_models(401i32, err_payload) == .Err(OpenRouterError {
+        kind: .Permanent,
+        message: "OpenRouter rejected the API key. Update it in Settings.",
+    })
+}
+
+test "is_slow_stt_model classifies known slow transcription models" {
+    assert is_slow_stt_model("microsoft/mai-transcribe-2")
+    assert is_slow_stt_model("meta/muse-voice-transcribe-1.0")
+    assert is_slow_stt_model("openai/whisper-large-v3-turbo")
+
+    assert !is_slow_stt_model("openai/gpt-4o-mini-transcribe")
+    assert !is_slow_stt_model("deepgram/nova-3")
+    assert !is_slow_stt_model("")
+}
+
+// ---------------------------------------------------------------------------
+// Additional edge-case coverage
+// ---------------------------------------------------------------------------
+
+test "transcription base64 encodes plus and slash without escaping and handles padding" {
+    // [251, 255, 191] -> "+/+/" (no padding, contains '+' and '/')
+    let slash_bytes: Vec<u8> = [251u8, 255u8, 191u8]
+    let body3: Vec<u8> = build_transcription_body(slash_bytes, "wav", "deepgram/nova-3", .None, .None)
+    let raw3: str = std.text.from_utf8_slice(body3)?
+    assert raw3.contains("\"data\":\"+/+/\"")
+    assert !raw3.contains("\\/")
+
+    // 1 byte -> "AQ=="; 2 bytes -> "AQI="
+    let b1: Vec<u8> = [1u8]
+    let body1: Vec<u8> = build_transcription_body(b1, "m4a", "deepgram/nova-3", .None, .None)
+    assert std.json.Cursor.new(body1).field("input_audio")?.field("data")?.as_str()? == "AQ=="
+    assert std.json.Cursor.new(body1).field("input_audio")?.field("format")?.as_str()? == "m4a"
+
+    let b2: Vec<u8> = [1u8, 2u8]
+    let body2: Vec<u8> = build_transcription_body(b2, "wav", "deepgram/nova-3", .None, .None)
+    assert std.json.Cursor.new(body2).field("input_audio")?.field("data")?.as_str()? == "AQI="
+}
+
+test "input validation checks key before model and trims Unicode whitespace" {
+    // Both empty -> key error first
+    assert validate_transcription_inputs("", "") == .Err(OpenRouterError {
+        kind: .Permanent,
+        message: "Add your OpenRouter API key in Settings.",
+    })
+    assert validate_cleanup_inputs("", "") == .Err(OpenRouterError {
+        kind: .Message,
+        message: "Add your OpenRouter API key in Settings.",
+    })
+
+    // Unicode whitespace trimmed from model and stripped from key
+    let (tm, tk) = validate_transcription_inputs("\u{00A0}openai/gpt-4o\u{3000}", "\u{00A0}sk\u{2003}key")?
+    assert tm == "openai/gpt-4o"
+    assert tk == "skkey"
+
+    let (cm, ck) = validate_cleanup_inputs("\u{00A0}vendor/chat\u{2028}", "sk\u{00A0}cleanup")?
+    assert cm == "vendor/chat"
+    assert ck == "skcleanup"
+}
+
+test "transcription response edge cases: 2xx status, null error, malformed types, error precedence" {
+    let ok_null_err: [u8] = r#"{"text":"Works","error":null}"#
+    assert decode_transcription_response(201i32, ok_null_err) == .Ok("Works")
+    assert decode_transcription_response(299i32, ok_null_err) == .Ok("Works")
+    assert validate_transcription_status(199i32, ok_null_err).is_err()
+    assert validate_transcription_status(300i32, ok_null_err).is_err()
+    assert validate_transcription_status(0i32, ok_null_err).is_err()
+
+    // Embedded error takes precedence over text
+    let both: [u8] = r#"{"text":"ignored","error":{"message":"Quota exceeded","code":429}}"#
+    assert decode_transcription_response(200i32, both) == .Err(OpenRouterError {
+        kind: .Message,
+        message: "OpenRouter request failed: Quota exceeded",
+    })
+
+    // Wrong field types yield unreadable transcript
+    let bad_cases: [str; 4] = [
+        r#"{"text":123}"#,
+        r#"{"text":null}"#,
+        r#"{"error":"not-an-object"}"#,
+        r#"{"error":{"message":123}}"#,
+    ]
+    for raw in bad_cases {
+        let bytes: [u8] = raw
+        assert decode_transcription_response(200i32, bytes) == .Err(OpenRouterError {
+            kind: .Message,
+            message: "OpenRouter returned an unreadable transcript. Try again.",
+        })
+    }
+}
+
+test "cleanup body handles UTF-8 byte count, zero text, and JSON escaping" {
+    let empty_body: Vec<u8> = build_cleanup_body("", "sys \"quote\"\nline2", "usr \\ slash", "m/a", false)
+    let c0: std.json.Cursor = std.json.Cursor.new(empty_body)
+    assert c0.field("max_tokens")?.as_i64()? == 1024i64
+    assert c0.field("messages")?.index(0u64)?.field("content")?.as_str()? == "sys \"quote\"\nline2"
+    assert c0.field("messages")?.index(1u64)?.field("content")?.as_str()? == "usr \\ slash"
+
+    let empty_reasoning: Vec<u8> = build_cleanup_body("", "s", "u", "openai/o3", true)
+    assert std.json.Cursor.new(empty_reasoning).field("max_tokens")?.as_i64()? == 2048i64
+
+    // Multi-byte UTF-8 text uses UTF-8 byte length (matches Swift text.utf8.count)
+    let telugu: str = "హలో"
+    assert telugu.len() == 9u64
+    let telugu_body: Vec<u8> = build_cleanup_body(telugu, "s", "u", "m/a", false)
+    // ((9 + 2) / 3) * 2 + 1024 = 3 * 2 + 1024 = 1030
+    assert std.json.Cursor.new(telugu_body).field("max_tokens")?.as_i64()? == 1030i64
+}
+
+test "cleanup response and status edge cases" {
+    // 403 in cleanup falls into default (.Message)
+    let err403: [u8] = r#"{"error":{"message":"Denied"}}"#
+    assert validate_cleanup_status(403i32, err403) == .Err(OpenRouterError {
+        kind: .Message,
+        message: "OpenRouter cleanup failed (HTTP 403): Denied",
+    })
+    assert validate_cleanup_status(204i32, err403) == .Ok(())
+
+    // Unicode whitespace-only content is rejected as incomplete
+    let nbsp_only: [u8] = "{\"choices\":[{\"message\":{\"content\":\"\u{00A0}\u{3000}\"},\"finish_reason\":\"stop\"}]}"
+    assert decode_cleanup_response(200i32, nbsp_only) == .Err(OpenRouterError {
+        kind: .Message,
+        message: "OpenRouter did not return a complete cleaned transcript.",
+    })
+
+    // Multiple choices uses choices[0]; error:null is ignored
+    let multi: [u8] = r#"{"error":null,"choices":[{"message":{"content":"Clean."},"finish_reason":"stop"},{"message":{"content":"Other"},"finish_reason":"length"}]}"#
+    assert decode_cleanup_response(200i32, multi) == .Ok("Clean.")
+
+    // Malformed choice structure is unreadable
+    let bad_shape: [str; 4] = [
+        r#"{"choices":"bad"}"#,
+        r#"{"choices":[{}]}"#,
+        r#"{"choices":[{"message":{"content":123},"finish_reason":"stop"}]}"#,
+        r#"{"choices":[{"message":{"content":"hi"},"finish_reason":99}]}"#,
+    ]
+    for raw in bad_shape {
+        let bytes: [u8] = raw
+        assert decode_cleanup_response(200i32, bytes) == .Err(OpenRouterError {
+            kind: .Message,
+            message: "OpenRouter returned an unreadable cleanup response.",
+        })
+    }
+}
+
+test "catalog edge cases: empty lists, null fields, empty output_modalities, HTTP errors" {
+    let empty_data: [u8] = r#"{"data":[]}"#
+    let stt_empty: Vec<SttModel> = decode_stt_models(200i32, empty_data)?
+    assert stt_empty.is_empty()
+    let cleanup_empty: Vec<RawCleanupModel> = decode_cleanup_models(200i32, empty_data)?
+    assert cleanup_empty.is_empty()
+
+    // architecture:null and output_modalities:null pass; output_modalities:[] is filtered out
+    let mixed: [u8] = r#"{"data":[{"id":"a/null-arch","name":"Charlie","architecture":null,"supported_parameters":null,"reasoning":null},{"id":"b/null-mods","name":"alpha","architecture":{"output_modalities":null},"supported_parameters":["temperature"],"reasoning":{}},{"id":"c/empty-mods","name":"Beta","architecture":{"output_modalities":[]}}]}"#
+    let decoded: Vec<RawCleanupModel> = decode_cleanup_models(200i32, mixed)?
+    assert decoded.len() == 2u64
+    assert decoded[0u64] == RawCleanupModel {
+        id: "b/null-mods",
+        name: "alpha",
+        reasoning_mandatory: false,
+        reasoning_default_enabled: false,
+        supports_reasoning_param: false,
+    }
+    assert decoded[1u64] == RawCleanupModel {
+        id: "a/null-arch",
+        name: "Charlie",
+        reasoning_mandatory: false,
+        reasoning_default_enabled: false,
+        supports_reasoning_param: false,
+    }
+
+    // Cleanup catalog propagates cleanup status timeout (408 -> .Timeout)
+    assert decode_cleanup_models(408i32, empty_data) == .Err(OpenRouterError {
+        kind: .Timeout,
+        message: "Cleanup timed out.",
+    })
+    // Malformed catalog JSON returns unreadable error
+    let bad: [u8] = r#"{"data":"not-array"}"#
+    assert decode_stt_models(200i32, bad).is_err()
+    assert decode_cleanup_models(200i32, bad).is_err()
+}
+
+test "key info edge cases: null data, missing usage, overflow number, timeout" {
+    let bad_cases: [str; 4] = [
+        r#"{"data":null}"#,
+        r#"{"data":{}}"#,
+        r#"{"data":{"usage":null}}"#,
+        r#"{"data":{"usage":1e400}}"#,
+    ]
+    for raw in bad_cases {
+        let bytes: [u8] = raw
+        assert decode_key_info(200i32, bytes) == .Err(OpenRouterError {
+            kind: .Message,
+            message: "OpenRouter returned unreadable key information. Try again.",
+        })
+    }
+    let empty: [u8] = ""
+    assert decode_key_info(408i32, empty) == .Err(OpenRouterError {
+        kind: .Message,
+        message: "Transcription timed out. Try a shorter recording.",
+    })
+    assert decode_key_info(403i32, empty) == .Err(OpenRouterError {
+        kind: .Permanent,
+        message: "OpenRouter request failed (HTTP 403). Try again.",
+    })
+}

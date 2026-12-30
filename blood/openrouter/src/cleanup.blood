@@ -1,0 +1,359 @@
+namespace utter_openrouter
+
+@derive(Eq, Show)
+pub struct RawCleanupModel {
+    pub id: str,
+    pub name: str,
+    pub reasoning_mandatory: bool,
+    pub reasoning_default_enabled: bool,
+    pub supports_reasoning_param: bool,
+}
+
+pub fn validate_cleanup_inputs(model: str, key: str) -> Result<(str, str), OpenRouterError> {
+    let sanitized_key: str = normalize_api_key(key)
+    if sanitized_key.is_empty() {
+        return .Err(OpenRouterError {
+            kind: .Message,
+            message: "Add your OpenRouter API key in Settings.",
+        })
+    }
+    let trimmed_model: str = trim_unicode_ws(model)
+    if trimmed_model.is_empty() {
+        return .Err(OpenRouterError {
+            kind: .Message,
+            message: "Choose a cleanup model in Settings.",
+        })
+    }
+    .Ok((trimmed_model, sanitized_key))
+}
+
+pub fn build_cleanup_body(
+    text: str,
+    system_prompt: str,
+    user_prompt: str,
+    trimmed_model: str,
+    is_reasoning: bool,
+) -> Vec<u8> {
+    let headroom: u64 = if is_reasoning { 2048u64 } else { 1024u64 }
+    let max_tokens: u64 = if text.len() >= 24576u64 {
+        16384u64
+    } else {
+        let estimated_input_tokens: u64 = (text.len() + 2u64) / 3u64
+        let computed: u64 = estimated_input_tokens * 2u64 + headroom
+        if computed > 16384u64 { 16384u64 } else { computed }
+    }
+
+    let cap: u64 = 256u64 + trimmed_model.len() + system_prompt.len() + user_prompt.len()
+    let w: std.json.Writer = std.json.Writer.with_capacity(cap)
+    w.begin_object()
+    w.field_str("model", trimmed_model)
+    w.field_bool("stream", false)
+    w.field_object("provider") { mut pw =>
+        pw.field_str("sort", "latency")
+    }
+    w.field_u64("max_tokens", max_tokens)
+    w.field_array("messages") { mut mw =>
+        mw.object { mut sm =>
+            sm.field_str("role", "system")
+            sm.field_str("content", system_prompt)
+        }
+        mw.object { mut um =>
+            um.field_str("role", "user")
+            um.field_str("content", user_prompt)
+        }
+    }
+    if !is_reasoning {
+        w.field_u64("temperature", 0u64)
+        w.field_object("reasoning") { mut rw =>
+            rw.field_bool("enabled", false)
+        }
+    }
+    w.end_object()
+    w.finish_bytes().into_vec()
+}
+
+pub fn validate_cleanup_status(status: i32, data: [u8]) -> Result<(), OpenRouterError> {
+    if status >= 200i32 && status < 300i32 {
+        return .Ok(())
+    }
+    match status {
+        401i32 => .Err(OpenRouterError {
+            kind: .Message,
+            message: "OpenRouter rejected the API key. Update it in Settings.",
+        }),
+        402i32 => .Err(OpenRouterError {
+            kind: .Message,
+            message: "OpenRouter is out of credits.",
+        }),
+        408i32 | 504i32 => .Err(OpenRouterError {
+            kind: .Timeout,
+            message: "Cleanup timed out.",
+        }),
+        _ => {
+            if extract_trimmed_api_error_message(data) is .Some(msg) {
+                .Err(OpenRouterError {
+                    kind: .Message,
+                    message: "OpenRouter cleanup failed (HTTP $status): $msg",
+                })
+            } else {
+                .Err(OpenRouterError {
+                    kind: .Message,
+                    message: "OpenRouter cleanup failed (HTTP $status).",
+                })
+            }
+        }
+    }
+}
+
+priv struct DecodedChoice {
+    finish_reason: Option<str>,
+    content: Option<str>,
+}
+
+priv fn decode_choice_node(choice_node: std.json.DocNode) -> Option<DecodedChoice> {
+    if !choice_node.is_object() {
+        return .None
+    }
+    let .Some(msg_node) = choice_node.get("message") else { return .None }
+    if !msg_node.is_object() {
+        return .None
+    }
+    let content: Option<str> = match msg_node.get("content") {
+        .None => .None,
+        .Some(c_node) => {
+            if c_node.is_null() {
+                .None
+            } else if c_node.as_str() is .Some(s) {
+                .Some(s)
+            } else {
+                return .None
+            }
+        }
+    }
+    let finish_reason: Option<str> = match choice_node.get("finish_reason") {
+        .None => .None,
+        .Some(fr_node) => {
+            if fr_node.is_null() {
+                .None
+            } else if fr_node.as_str() is .Some(s) {
+                .Some(s)
+            } else {
+                return .None
+            }
+        }
+    }
+    .Some(DecodedChoice { finish_reason, content })
+}
+
+pub fn decode_cleanup_response(status: i32, data: [u8]) -> Result<str, OpenRouterError> {
+    if validate_cleanup_status(status, data) is .Err(e) {
+        return .Err(e)
+    }
+    let unreadable: OpenRouterError = OpenRouterError {
+        kind: .Message,
+        message: "OpenRouter returned an unreadable cleanup response.",
+    }
+    let incomplete: OpenRouterError = OpenRouterError {
+        kind: .Message,
+        message: "OpenRouter did not return a complete cleaned transcript.",
+    }
+
+    let doc_opt: Option<std.json.Doc> = try {
+        .Some(std.json.Doc.parse_bytes(data)?)
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+    let .Some(doc) = doc_opt else { return .Err(unreadable) }
+    let root: std.json.DocNode = doc.root()
+    if !root.is_object() {
+        return .Err(unreadable)
+    }
+
+    let first_choice: Option<DecodedChoice> = .None
+    if root.get("choices") is .Some(choices_node) {
+        if !choices_node.is_null() {
+            if !choices_node.is_array() {
+                return .Err(unreadable)
+            }
+            let elems: std.json.DocElems = choices_node.elems()
+            let idx: u64 = 0u64
+            while elems.next(choices_node) is .Some(choice_node) {
+                let .Some(decoded) = decode_choice_node(choice_node) else {
+                    return .Err(unreadable)
+                }
+                if idx == 0u64 {
+                    first_choice = .Some(decoded)
+                }
+                idx += 1u64
+            }
+        }
+    }
+
+    let err_opt: Option<ApiErrorPayload> = match root.get("error") {
+        .None => .None,
+        .Some(err_node) => {
+            if err_node.is_null() {
+                .None
+            } else if decode_api_error_node(err_node) is .Some(payload) {
+                .Some(payload)
+            } else {
+                return .Err(unreadable)
+            }
+        }
+    }
+
+    if err_opt is .Some(err) {
+        if err.message is .Some(raw_msg) {
+            let trimmed: str = trim_unicode_ws(raw_msg)
+            if !trimmed.is_empty() {
+                return .Err(OpenRouterError {
+                    kind: .Message,
+                    message: "OpenRouter cleanup failed: $trimmed",
+                })
+            }
+        }
+        return .Err(OpenRouterError {
+            kind: .Message,
+            message: "OpenRouter cleanup failed.",
+        })
+    }
+
+    let .Some(choice) = first_choice else { return .Err(incomplete) }
+    let .Some(fr) = choice.finish_reason else { return .Err(incomplete) }
+    if fr != "stop" {
+        return .Err(incomplete)
+    }
+    let .Some(raw_content) = choice.content else { return .Err(incomplete) }
+    if trim_unicode_ws(raw_content).is_empty() {
+        return .Err(incomplete)
+    }
+    .Ok(raw_content)
+}
+
+priv fn decode_optional_bool_field(obj: std.json.DocNode, key: str) -> Option<bool> {
+    match obj.get(key) {
+        .None => .Some(false),
+        .Some(v) => {
+            if v.is_null() {
+                .Some(false)
+            } else {
+                v.as_bool()
+            }
+        }
+    }
+}
+
+pub fn decode_cleanup_models(status: i32, data: [u8]) -> Result<Vec<RawCleanupModel>, OpenRouterError> {
+    if validate_cleanup_status(status, data) is .Err(e) {
+        return .Err(e)
+    }
+    let unreadable: OpenRouterError = OpenRouterError {
+        kind: .Message,
+        message: "OpenRouter returned an unreadable model list.",
+    }
+    let doc_opt: Option<std.json.Doc> = try {
+        .Some(std.json.Doc.parse_bytes(data)?)
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+    let .Some(doc) = doc_opt else { return .Err(unreadable) }
+    let root: std.json.DocNode = doc.root()
+    if !root.is_object() {
+        return .Err(unreadable)
+    }
+    let .Some(data_node) = root.get("data") else { return .Err(unreadable) }
+    if !data_node.is_array() {
+        return .Err(unreadable)
+    }
+
+    let models: Vec<RawCleanupModel> = Vec.new<RawCleanupModel>()
+    let elems: std.json.DocElems = data_node.elems()
+    while elems.next(data_node) is .Some(item) {
+        if !item.is_object() {
+            return .Err(unreadable)
+        }
+        let .Some(id_node) = item.get("id") else { return .Err(unreadable) }
+        let .Some(id) = id_node.as_str() else { return .Err(unreadable) }
+        let .Some(name_node) = item.get("name") else { return .Err(unreadable) }
+        let .Some(name) = name_node.as_str() else { return .Err(unreadable) }
+
+        let includes_text: bool = true
+        if item.get("architecture") is .Some(arch_node) {
+            if !arch_node.is_null() {
+                if !arch_node.is_object() {
+                    return .Err(unreadable)
+                }
+                if arch_node.get("output_modalities") is .Some(mods_node) {
+                    if !mods_node.is_null() {
+                        if !mods_node.is_array() {
+                            return .Err(unreadable)
+                        }
+                        includes_text = false
+                        let mod_elems: std.json.DocElems = mods_node.elems()
+                        while mod_elems.next(mods_node) is .Some(m_node) {
+                            let .Some(modality) = m_node.as_str() else {
+                                return .Err(unreadable)
+                            }
+                            if modality == "text" {
+                                includes_text = true
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let supports_reasoning_param: bool = false
+        if item.get("supported_parameters") is .Some(params_node) {
+            if !params_node.is_null() {
+                if !params_node.is_array() {
+                    return .Err(unreadable)
+                }
+                let param_elems: std.json.DocElems = params_node.elems()
+                while param_elems.next(params_node) is .Some(p_node) {
+                    let .Some(param) = p_node.as_str() else {
+                        return .Err(unreadable)
+                    }
+                    if param == "reasoning" {
+                        supports_reasoning_param = true
+                    }
+                }
+            }
+        }
+
+        let reasoning_mandatory: bool = false
+        let reasoning_default_enabled: bool = false
+        if item.get("reasoning") is .Some(r_node) {
+            if !r_node.is_null() {
+                if !r_node.is_object() {
+                    return .Err(unreadable)
+                }
+                let .Some(mand) = decode_optional_bool_field(r_node, "mandatory") else {
+                    return .Err(unreadable)
+                }
+                let .Some(def_en) = decode_optional_bool_field(r_node, "default_enabled") else {
+                    return .Err(unreadable)
+                }
+                reasoning_mandatory = mand
+                reasoning_default_enabled = def_en
+            }
+        }
+
+        if includes_text {
+            models.push(RawCleanupModel {
+                id,
+                name,
+                reasoning_mandatory,
+                reasoning_default_enabled,
+                supports_reasoning_param,
+            })
+        }
+    }
+
+    let count: u64 = models.len()
+    if count >= 2u64 {
+        let slice: [RawCleanupModel] = models.slice_mut(0u64, count)
+        std.sort.sort_by_key(mut slice) { m => std.text.lower(m.name) }
+    }
+    .Ok(models)
+}
