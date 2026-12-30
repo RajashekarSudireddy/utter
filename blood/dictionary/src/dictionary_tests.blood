@@ -1,0 +1,409 @@
+namespace utter_dictionary
+
+priv fn rule(term: str, replacement: str) -> Rule {
+    Rule { term: term.clone(), replacement: replacement.clone() }
+}
+
+priv fn make_repeated_term(prefix: str, ch: str, count: u64) -> str {
+    let out = std.text.Builder.with_capacity(prefix.len() + ch.len() * count)
+    out.push_str(prefix)
+    for _ in 0u64..count {
+        out.push_str(ch)
+    }
+    out.finish()
+}
+
+// --- Ported from UtterTests/DictionaryTests.swift ---
+
+test "replacements use whole words and ignore case" {
+    let rules = [rule("jon smyth", "Jon Smith")]
+    assert replace("JON SMYTH, jon smyth! (Jon Smyth).", rules) == "Jon Smith, Jon Smith! (Jon Smith)."
+    assert replace("jon smythish xjon smyth jon smyth_1 jon smyth2", rules) == "jon smythish xjon smyth jon smyth_1 jon smyth2"
+}
+
+test "punctuation and unicode boundaries are literal" {
+    let rules = [rule("C++", "$$swift\\"), rule("café", "coffee")]
+    assert replace("C++: café; CAFÉ. caféine écafé", rules) == "$$swift\\: coffee; coffee. caféine écafé"
+    assert replace("XC++ C++x", rules) == "XC++ C++x"
+}
+
+test "matches canonical equivalents and curly apostrophes" {
+    let nfc_rule = [rule("  caf\u{00E9}  ", "coffee")]
+    let nfd_text = "Un cafe\u{0301}, CAFE\u{0301}! cafe\u{0301}ine e\u{0301}cafe\u{0301}"
+    assert replace(nfd_text, nfc_rule) == "Un coffee, coffee! cafe\u{0301}ine e\u{0301}cafe\u{0301}"
+
+    let nfd_rule = [rule("cafe\u{0301}", "espresso")]
+    assert replace("Un caf\u{00E9}.", nfd_rule) == "Un espresso."
+
+    // Unaccented term must not split NFD base character from its combining mark.
+    let plain_rule = [rule("cafe", "diner")]
+    assert replace("cafe\u{0301} vs cafe", plain_rule) == "cafe\u{0301} vs diner"
+
+    let straight_apostrophe = [rule("don't", "do not")]
+    assert replace("Don\u{2019}t worry, don't panic.", straight_apostrophe) == "do not worry, do not panic."
+
+    let curly_apostrophe = [rule("don\u{2019}t", "do not")]
+    assert replace("Don't worry, don\u{2019}t panic.", curly_apostrophe) == "do not worry, do not panic."
+}
+
+test "supports CJK Japanese and Thai boundaries" {
+    let rules = [
+        rule("Utter", "UtterApp"),
+        rule("东京", "東京都"),
+        rule("アプリ", "アプリケーション"),
+        rule("กรุงเทพ", "กรุงเทพมหานคร"),
+    ]
+    assert replace("我喜欢Utter应用，明年去东京旅行。", rules) == "我喜欢UtterApp应用，明年去東京都旅行。"
+    assert replace("このUtterアプリを使う", rules) == "このUtterAppアプリケーションを使う"
+    assert replace("ใช้Utterที่กรุงเทพวันนี้", rules) == "ใช้UtterAppที่กรุงเทพมหานครวันนี้"
+}
+
+test "protects URLs emails file paths extensions CLI flags and joined tokens" {
+    let rules = [
+        rule("utter", "UtterApp"),
+        rule(".env", "DOTENV"),
+    ]
+    let code_and_links = "Visit https://utter.com and https://example.com/docs?q=utter#utter, email dev@utter.io, edit src/utter.swift or utter.json or .utter or .env.local, pass --utter-mode / -utter / my-utter / utter-mode, then say utter and check .env."
+    let expected = "Visit https://utter.com and https://example.com/docs?q=utter#utter, email dev@utter.io, edit src/utter.swift or utter.json or .utter or .env.local, pass --utter-mode / -utter / my-utter / utter-mode, then say UtterApp and check DOTENV."
+    assert replace(code_and_links, rules) == expected
+
+    // Explicit rules containing -, ., /, @, or :// still match whole tokens cleanly.
+    let explicit_rules = [
+        rule("--utter-mode", "--mode=utter"),
+        rule("src/utter.swift", "Utter/App.swift"),
+        rule("https://utter.com", "https://utter.app"),
+        rule("dev@utter.io", "team@utter.app"),
+    ]
+    let explicit_input = "Run --utter-mode (not --utter-mode-v2) on src/utter.swift (not old/src/utter.swift), see https://utter.com and dev@utter.io."
+    let explicit_expected = "Run --mode=utter (not --utter-mode-v2) on Utter/App.swift (not old/src/utter.swift), see https://utter.app and team@utter.app."
+    assert replace(explicit_input, explicit_rules) == explicit_expected
+}
+
+test "overlapping terms prefer longest without cascading" {
+    let rules = [
+        rule("new", "old"),
+        rule("new york", "NYC"),
+        rule("NYC", "city"),
+        rule("NEW", "duplicate"),
+    ]
+    assert replace("New York, new! NYC", rules) == "NYC, old! city"
+    assert replace("New\nYork", rules) == "NYC"
+    let empty_rules: Vec<Rule> = Vec.new()
+    assert replace("untouched", empty_rules.view_of()) == "untouched"
+    assert replace("untouched", [rule(" ", "bad")]) == "untouched"
+}
+
+test "overlapping phrases at different offsets prefer longest" {
+    let rules = [
+        rule("new york", "NY"),
+        rule("york city", "YC"),
+        rule("YC", "city"),
+    ]
+    assert replace("new york city", rules) == "new YC"
+
+    let reversed_rules = [
+        rule("YC", "city"),
+        rule("york city", "YC"),
+        rule("new york", "NY"),
+    ]
+    assert replace("NEW YORK CITY", reversed_rules) == "NEW YC"
+}
+
+test "equal length overlaps use dictionary order" {
+    let rules = [rule("b c", "BC"), rule("a b", "AB")]
+    assert replace("a b c", rules) == "a BC"
+
+    let reversed_rules = [rule("a b", "AB"), rule("b c", "BC")]
+    assert replace("a b c", reversed_rules) == "AB c"
+}
+
+test "keeps overlapping occurrences until higher priority matches are selected" {
+    let rules = [rule("head a", "H"), rule("a a", "X")]
+    assert replace("head a a a", rules) == "H X"
+    assert replace("a a a", [rule("a a", "X")]) == "X a"
+}
+
+test "hints preserve order trim deduplicate and cap count" {
+    let terms: Vec<str> = Vec.new()
+    terms.push("  Utter  ")
+    terms.push("")
+    terms.push("utter")
+    terms.push("SwiftData")
+    for i in 0u64..100u64 {
+        terms.push("term${i}")
+    }
+    let hints = bounded_hints(terms.view_of())
+    assert hints.len() == MAX_HINT_COUNT
+    assert hints[0u64] == "Utter"
+    assert hints[1u64] == "SwiftData"
+    assert hints[2u64] == "term0"
+    assert hints[3u64] == "term1"
+}
+
+test "hints cap term and total length and trim cleanly on truncation" {
+    let terms: Vec<str> = Vec.new()
+    for i in 0u64..100u64 {
+        terms.push(make_repeated_term("${i}", "é", 100u64))
+    }
+    let hints = bounded_hints(terms.view_of())
+    for h in hints {
+        assert std.text.grapheme_count(h) <= MAX_HINT_TERM_LENGTH
+    }
+    let joined = std.text.join(hints, ", ")
+    assert std.text.grapheme_count(joined) <= MAX_HINT_TOTAL_LENGTH
+    assert hints.len() < MAX_HINT_COUNT
+    assert hints[0u64] == make_repeated_term("0", "é", 63u64)
+
+    let phrase = "International Business Machines Corporation Subsidiary Engineering Division"
+    let truncated_phrase = bounded_hints([phrase])
+    assert truncated_phrase.len() == 1u64
+    assert truncated_phrase[0u64] == "International Business Machines Corporation Subsidiary"
+    let last_start = std.text.prev_grapheme(truncated_phrase[0u64], truncated_phrase[0u64].len())
+    assert !is_whitespace_grapheme(truncated_phrase[0u64], last_start, truncated_phrase[0u64].len())
+}
+
+test "hints bound ascii long terms for request prompt budget" {
+    let terms: Vec<str> = Vec.new()
+    for i in 0u64..100u64 {
+        terms.push(make_repeated_term("${i}", "x", 100u64))
+    }
+    let hints = bounded_hints(terms.view_of())
+    let joined = std.text.join(hints, ", ")
+    assert std.text.grapheme_count(joined) <= MAX_HINT_TOTAL_LENGTH
+    assert hints.len() == 15u64
+    assert hints[0u64] == make_repeated_term("0", "x", 63u64)
+}
+
+// --- Extra edge-case tests ---
+
+test "hints deduplicate NFC and NFD case-insensitively and collapse unicode whitespace" {
+    let terms = [
+        "  caf\u{00E9} \t\n\u{00A0}latte  ",
+        "CAFE\u{0301}\r\n\u{3000}LATTE",
+        "   \t\r\n\u{00A0}   ",
+        "e\u{0301}clair",
+        "\u{00C9}CLAIR",
+    ]
+    let hints = bounded_hints(terms)
+    assert hints.len() == 2u64
+    assert hints[0u64] == "caf\u{00E9} latte"
+    assert hints[1u64] == "e\u{0301}clair"
+}
+
+test "hints truncation exact boundary and skipping oversized items for shorter later ones" {
+    // 64 chars followed directly by space -> keep exact 64 chars.
+    let exact64 = make_repeated_term("", "a", 64u64)
+    let with_space_after = "${exact64} tail"
+    let r1 = bounded_hints([with_space_after])
+    assert r1.len() == 1u64
+    assert r1[0u64] == exact64
+
+    // 63 chars + space (64th) + word -> drop trailing space at 64th, keep 63.
+    let word63 = make_repeated_term("", "b", 63u64)
+    let space_at_64 = "${word63} tail"
+    let r2 = bounded_hints([space_at_64])
+    assert r2.len() == 1u64
+    assert r2[0u64] == word63
+
+    // Fill 1018 graphemes (15 * 64 + 14 * 2 = 988, plus one 28-char term -> 988 + 2 + 28 = 1018),
+    // then offer a 10-char term (would be 1030 > 1024, skipped) followed by a 4-char term (1018 + 2 + 4 = 1024, fits!).
+    let budget_terms: Vec<str> = Vec.new()
+    for i in 0u64..15u64 {
+        let p = if i < 10u64 { "0${i}" } else { "${i}" }
+        budget_terms.push(make_repeated_term(p, "a", 62u64))
+    }
+    budget_terms.push(make_repeated_term("", "m", 28u64))
+    budget_terms.push("toolongten")
+    budget_terms.push("fits")
+    let r3 = bounded_hints(budget_terms.view_of())
+    assert r3.len() == 17u64
+    assert r3[16u64] == "fits"
+    assert std.text.grapheme_count(std.text.join(r3, ", ")) == MAX_HINT_TOTAL_LENGTH
+}
+
+test "NFC NFD reordering, Hangul Jamo, singleton exclusions, non-precomposable clusters, and joiners" {
+    // Reordered combining marks: a + circumflex (230) + dot-below (220) == a + dot-below + circumflex == U+1EAD (ậ)
+    let r_reord = [rule("\u{1EAD}", "HAT_DOT")]
+    assert replace("a\u{0302}\u{0323} and a\u{0323}\u{0302} and A\u{0302}\u{0323}", r_reord) == "HAT_DOT and HAT_DOT and HAT_DOT"
+
+    // Hangul Jamo NFD (L + V + T) matches NFC precomposed syllable 각 (U+AC01)
+    let r_hangul = [rule("\u{AC01}", "GAK")]
+    assert replace("\u{1100}\u{1161}\u{11A8}", r_hangul) == "GAK"
+
+    // Angstrom sign U+212B canonically decomposes to U+00C5 (Å), matching å / A\u{030A}
+    let r_ang = [rule("\u{212B}", "angstrom")]
+    assert replace("5 \u{00C5}, 5 \u{00E5}, 5 A\u{030A}", r_ang) == "5 angstrom, 5 angstrom, 5 angstrom"
+
+    // Multi-scalar cluster without precomposed form (x + combining acute): case-insensitive cluster matching
+    let r_cluster = [rule("x\u{0301}ray", "XRAY")]
+    assert replace("X\u{0301}RAY and x\u{0301}ray!", r_cluster) == "XRAY and XRAY!"
+
+    // Trailing ZWJ (U+200D) / ZWNJ (U+200C) must not be split from base scalar
+    let r_joiner = [rule("cafe", "diner")]
+    assert replace("cafe\u{200D} cafe\u{200C} cafe", r_joiner) == "cafe\u{200D} cafe\u{200C} diner"
+}
+
+test "CRLF whitespace folding and both curly apostrophes" {
+    let rules = [
+        rule("new york", "NYC"),
+        rule("rock'n'roll", "RNR"),
+        rule("'tis", "it is"),
+    ]
+    assert replace("New\r\nYork\tand New\u{00A0}York", rules) == "NYC\tand NYC"
+    assert replace("rock\u{2018}n\u{2019}roll and ROCK\u{2019}N\u{2018}ROLL", rules) == "RNR and RNR"
+    assert replace("\u{2018}tis and \u{2019}tis and 'TIS", rules) == "it is and it is and it is"
+}
+
+test "URL protection handles schemes, case-insensitivity, balanced parens, and trailing punctuation" {
+    let rules = [rule("utter", "UtterApp")]
+
+    // All supported schemes, mixed case
+    assert replace("HTTP://utter.com HTTPS://utter.com FTP://utter.com/bin FILE:///tmp/utter.txt utter", rules)
+        == "HTTP://utter.com HTTPS://utter.com FTP://utter.com/bin FILE:///tmp/utter.txt UtterApp"
+
+    // Balanced parentheses inside URL vs enclosing sentence parentheses
+    assert replace("(https://en.wikipedia.org/wiki/Swift_(utter)) and (https://utter.com) and utter", rules)
+        == "(https://en.wikipedia.org/wiki/Swift_(utter)) and (https://utter.com) and UtterApp"
+
+    // Nested parens with trailing sentence punctuation
+    assert replace("See (https://example.com/a(b(utter))). Next: utter.", rules)
+        == "See (https://example.com/a(b(utter))). Next: UtterApp."
+
+    // Trailing punctuation stripped from URL does not swallow following word
+    assert replace("Link: 'https://utter.com': utter! <https://utter.com> \"https://utter.com\" utter", rules)
+        == "Link: 'https://utter.com': UtterApp! <https://utter.com> \"https://utter.com\" UtterApp"
+
+    // Bare scheme with nothing after :// is not a URL span; invalid scheme before valid URL still protects URL
+    assert replace("https:// utter and foo://https://utter.com", rules) == "https:// UtterApp and foo://https://utter.com"
+
+    // Explicit URL rule bypasses protection
+    let url_rules = [rule("ftp://utter.local/bin", "ftp://app.local/bin")]
+    assert replace("Get ftp://utter.local/bin.", url_rules) == "Get ftp://app.local/bin."
+}
+
+test "email protection handles valid emails, trailing dots, invalid TLDs, and lookarounds" {
+    let rules = [
+        rule("utter", "UtterApp"),
+        rule("io", "IO"),
+        rule("com", "COM"),
+    ]
+
+    // Standard email + trailing period + separate words
+    assert replace("Mail first.last+tag@sub.utter.io. Then say utter and io.", rules)
+        == "Mail first.last+tag@sub.utter.io. Then say UtterApp and IO."
+
+    // Parenthesized email and multiple emails
+    assert replace("(dev@utter.io), ops@utter.com; utter", rules)
+        == "(dev@utter.io), ops@utter.com; UtterApp"
+
+    // Backtracking past numeric suffix protects dev@utter.com
+    assert replace("Ref dev@utter.com.123 and com", rules) == "Ref dev@utter.com.123 and COM"
+
+    // Adjacent @ sign: a@b.c@utter.io still protects b.c@utter.io
+    assert replace("weird a@b.c@utter.io and utter", rules) == "weird a@b.c@utter.io and UtterApp"
+
+    // 1-char domain label valid (user@a.co), missing domain before dot invalid (user@.io), 1-char trailing suffix backtracks (user@utter.io.x)
+    assert replace("user@utter.io.x and io", rules) == "user@utter.io.x and IO"
+    assert replace("a@b.io and io", rules) == "a@b.io and IO"
+    assert replace("user@.io and io", [rule("user", "USER"), rule("io", "IO")]) == "user@.io and IO"
+}
+
+test "code, path, dot, and colon boundary rules" {
+    let rules = [
+        rule("utter", "UtterApp"),
+        rule("foo", "FOO"),
+        rule("bar", "BAR"),
+        rule(".env", "DOTENV"),
+    ]
+
+    // Colon rules: foo:bar, a::b skipped; standalone utter: or : utter matched
+    assert replace("foo:bar foo::bar ::utter utter:: utter:/x utter: yes : utter", rules)
+        == "foo:bar foo::bar ::utter utter:: utter:/x UtterApp: yes : UtterApp"
+
+    // Backslash Windows paths and flags
+    assert replace("C:\\utter\\app.exe \\utter utter\\ -utter utter- foo-utter", rules)
+        == "C:\\utter\\app.exe \\utter utter\\ -utter utter- foo-utter"
+
+    // Dot rules: ellipsis before word allowed; single leading dot or trailing extension blocked
+    assert replace("...utter ..utter .utter foo.utter utter.json utter. .env .env.local (.env)", rules)
+        == "...UtterApp ..UtterApp .utter foo.utter utter.json UtterApp. DOTENV .env.local (DOTENV)"
+}
+
+test "CJK, Lao, Myanmar, Khmer, halfwidth Katakana, and Supplementary Plane CJK boundaries" {
+    let rules = [
+        rule("Utter", "UtterApp"),
+        rule("ວຽງຈັນ", "Vientiane"),
+        rule("ရန်ကုန်", "Yangon"),
+        rule("ភ្នំពេញ", "PhnomPenh"),
+        rule("ｱﾌﾟﾘ", "APP"),
+        rule("\u{20000}", "EXT_B"),
+    ]
+    assert replace("ໄປUtterວຽງຈັນມື້ນີ້", rules) == "ໄປUtterAppVientianeມື້ນີ້"
+    assert replace("မြန်မာUtterရန်ကုန်မြို့", rules) == "မြန်မာUtterAppYangonမြို့"
+    assert replace("ទៅUtterភ្នំពេញថ្ងៃនេះ", rules) == "ទៅUtterAppPhnomPenhថ្ងៃនេះ"
+    assert replace("このｱﾌﾟﾘを使う", rules) == "このAPPを使う"
+    assert replace("字\u{20000}字", rules) == "字EXT_B字"
+}
+
+test "CompiledReplacer is_empty, reuse, and Portable+Storable via std.hot.try_box_new_shared" {
+    let empty_c = CompiledReplacer.compile([])
+    assert empty_c.is_empty()
+    assert empty_c.replace("hello") == "hello"
+
+    let ws_only = CompiledReplacer.compile([rule("   \t\n\u{00A0}  ", "nope")])
+    assert ws_only.is_empty()
+
+    let compiled = CompiledReplacer.compile([
+        rule("utter", "UtterApp"),
+        rule("café", "coffee"),
+    ])
+    assert !compiled.is_empty()
+    assert compiled.replace("") == ""
+    assert compiled.replace("Say utter at the cafe\u{0301}.") == "Say UtterApp at the coffee."
+
+    // Prove CompiledReplacer satisfies std.Portable + std.Storable at compile time & runtime.
+    let boxed = std.hot.try_box_new_shared<CompiledReplacer>(move compiled)
+    let .Ok(handle) = boxed else {
+        assert false
+        return
+    }
+    let out = std.hot.try_with_box<CompiledReplacer, str>(handle) { r =>
+        r.replace("utter and CAF\u{00C9}")
+    }
+    std.hot.box_drop<CompiledReplacer>(handle)
+    assert out == .Some("UtterApp and coffee")
+}
+
+test "performance benchmark workload 100 rules x 4KB mixed Unicode transcript" {
+    let rules: Vec<Rule> = Vec.with_capacity(100u64)
+    rules.push(rule("utter", "UtterApp"))
+    rules.push(rule("café", "coffee"))
+    rules.push(rule("jon smyth", "Jon Smith"))
+    rules.push(rule("don't", "do not"))
+    rules.push(rule("东京", "東京都"))
+    for i in 0u64..95u64 {
+        rules.push(rule("customterm${i} phrase", "CustomTerm${i}"))
+    }
+
+    let paragraph = "Visit https://utter.com/docs and email dev@utter.io, don\u{2019}t forget cafe\u{0301} with jon smyth in 东京 while testing utter and customterm12 phrase and src/utter.swift. "
+    let expected_paragraph = "Visit https://utter.com/docs and email dev@utter.io, do not forget coffee with Jon Smith in 東京都 while testing UtterApp and CustomTerm12 and src/utter.swift. "
+
+    let transcript = make_repeated_term("", paragraph, 25u64)
+    let expected = make_repeated_term("", expected_paragraph, 25u64)
+
+    // Uncached replace (10 iterations)
+    let out = ""
+    for _ in 0u64..10u64 {
+        out = replace(transcript, rules.view_of())
+    }
+    assert out == expected
+
+    // Compiled replace (20 iterations)
+    let compiled = CompiledReplacer.compile(rules.view_of())
+    assert !compiled.is_empty()
+    let compiled_out = ""
+    for _ in 0u64..20u64 {
+        compiled_out = compiled.replace(transcript)
+    }
+    assert compiled_out == expected
+}

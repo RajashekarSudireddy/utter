@@ -1,0 +1,190 @@
+namespace utter_dictionary
+
+/// Recursively append the UAX #15 canonical decomposition of `c` into `out`.
+priv fn decompose_recursive(c: std.text.Char, mut out: Vec<std.text.Char>) {
+    match std.text.decompose(c) {
+        .None => out.push(c),
+        .Some(.Single(x)) => decompose_recursive(x, mut out),
+        .Some(.Pair(a, b)) => {
+            decompose_recursive(a, mut out)
+            decompose_recursive(b, mut out)
+        },
+    }
+}
+
+/// Apply UAX #15 canonical ordering and canonical composition to already-decomposed `scalars`.
+priv fn nfc_from_decomposed(mut scalars: Vec<std.text.Char>) -> Vec<std.text.Char> {
+    let n = scalars.len()
+    let i: u64 = 0u64
+    while i < n {
+        let ccc = std.text.combining_class(scalars[i])
+        if ccc != 0u8 {
+            let j = i
+            while j > 0u64 {
+                let prev_ccc = std.text.combining_class(scalars[j - 1u64])
+                if prev_ccc == 0u8 || prev_ccc <= ccc {
+                    break
+                }
+                scalars.swap(j - 1u64, j)
+                j -= 1u64
+            }
+        }
+        i += 1u64
+    }
+
+    let out: Vec<std.text.Char> = Vec.with_capacity(n)
+    let has_starter: bool = false
+    let starter_idx: u64 = 0u64
+    let last_ccc: u8 = 0u8
+    for c in scalars {
+        let c_ccc = std.text.combining_class(c)
+        if has_starter && (last_ccc == 0u8 || last_ccc < c_ccc) {
+            if std.text.compose(out[starter_idx], c) is .Some(composed) {
+                out[starter_idx] = composed
+                continue
+            }
+        }
+        if c_ccc == 0u8 {
+            has_starter = true
+            starter_idx = out.len()
+            last_ccc = 0u8
+        } else {
+            last_ccc = c_ccc
+        }
+        out.push(c)
+    }
+    out
+}
+
+/// Convert `s` to Unicode Normalization Form C (canonical decomposition followed by composition).
+priv fn to_nfc(s: str) -> str {
+    if std.text.is_ascii(s) {
+        return s.clone()
+    }
+    let decomposed: Vec<std.text.Char> = Vec.with_capacity(s.len())
+    let i: u64 = 0u64
+    let n = s.len()
+    while i < n {
+        let dec = std.text.decode_char(s, i)
+        decompose_recursive(dec.c, mut decomposed)
+        i += dec.len
+    }
+    let composed = nfc_from_decomposed(mut decomposed)
+    let builder = std.text.Builder.with_capacity(s.len())
+    for c in composed {
+        builder.push_char(c)
+    }
+    builder.finish()
+}
+
+/// Trim leading and trailing Unicode whitespace scalars (`std.text.is_whitespace`).
+priv fn trim_unicode_whitespace(s: str) -> str {
+    let n = s.len()
+    let start: u64 = 0u64
+    while start < n {
+        let dec = std.text.decode_char(s, start)
+        if !std.text.is_whitespace(dec.c) {
+            break
+        }
+        start += dec.len
+    }
+    let end = n
+    while end > start {
+        let prev = std.text.char_start_before(s, end)
+        let dec = std.text.decode_char(s, prev)
+        if !std.text.is_whitespace(dec.c) {
+            break
+        }
+        end = prev
+    }
+    if start == end {
+        return ""
+    }
+    let out = std.text.Builder.with_capacity(end - start)
+    out.push_str_range(s, start, end - start)
+    out.finish()
+}
+
+/// Whether the grapheme cluster `s[start..end]` is whitespace (single Unicode whitespace scalar or CRLF).
+priv fn is_whitespace_grapheme(s: str, start: u64, end: u64) -> bool {
+    let len = end - start
+    if len == 1u64 {
+        let b = s.byte(start)
+        return b == 32u8 || (b >= 9u8 && b <= 13u8)
+    }
+    if len == 2u64 && s.byte(start) == 13u8 && s.byte(start + 1u64) == 10u8 {
+        return true
+    }
+    let dec = std.text.decode_char(s, start)
+    dec.len == len && std.text.is_whitespace(dec.c)
+}
+
+/// Fold ASCII uppercase to lowercase and ASCII space/tab/LF/CR to 0x20, matching `DictionaryReplacer.swift`.
+priv fn folded_ascii(b: u8) -> u32 {
+    if b >= 0x41u8 && b <= 0x5Au8 {
+        return (b + 32u8).to_u32()
+    }
+    if b == 0x09u8 || b == 0x0Au8 || b == 0x0Du8 || b == 0x20u8 {
+        return 0x20u32
+    }
+    b.to_u32()
+}
+
+/// Whether `c` is a combining mark (`Mn`/`Mc`/`Me`) or Unicode `Join_Control` (ZWNJ/ZWJ).
+priv fn is_combining_scalar(c: std.text.Char) -> bool {
+    if c < 128u32 {
+        return false
+    }
+    if std.text.mark_kind(c) is .Some(_) {
+        return true
+    }
+    c == 0x200Cu32 || c == 0x200Du32
+}
+
+/// Whether `c` is a word scalar: ASCII `[A-Za-z0-9_]` or Unicode letter, mark, or number.
+priv fn is_word_scalar(c: std.text.Char) -> bool {
+    if c < 128u32 {
+        return (c >= 0x30u32 && c <= 0x39u32)
+            || (c >= 0x41u32 && c <= 0x5Au32)
+            || (c >= 0x61u32 && c <= 0x7Au32)
+            || c == 0x5Fu32
+    }
+    std.text.is_alphanumeric(c) || (std.text.mark_kind(c) is .Some(_))
+}
+
+/// Whether `c` belongs to a spaceless script (Thai, Lao, Myanmar, Khmer, Hiragana, Katakana, CJK).
+priv fn is_spaceless_scalar(c: u32) -> bool {
+    if c < 0x0E00u32 {
+        return false
+    }
+    (c >= 0x0E00u32 && c <= 0x0E7Fu32)
+        || (c >= 0x0E80u32 && c <= 0x0EFFu32)
+        || (c >= 0x1000u32 && c <= 0x109Fu32)
+        || (c >= 0x1780u32 && c <= 0x17FFu32)
+        || (c >= 0x3040u32 && c <= 0x309Fu32)
+        || (c >= 0x30A0u32 && c <= 0x30FFu32)
+        || (c >= 0x31F0u32 && c <= 0x31FFu32)
+        || (c >= 0x3400u32 && c <= 0x4DBFu32)
+        || (c >= 0x4E00u32 && c <= 0x9FFFu32)
+        || (c >= 0xF900u32 && c <= 0xFAFFu32)
+        || (c >= 0xFF65u32 && c <= 0xFF9Fu32)
+        || (c >= 0x20000u32 && c <= 0x2CEAFu32)
+        || (c >= 0x2EBE0u32 && c <= 0x2EE5Fu32)
+        || (c >= 0x30000u32 && c <= 0x323AFu32)
+}
+
+/// Whether any scalar in the grapheme cluster `s[start..end]` belongs to a spaceless script.
+priv fn is_spaceless_grapheme(s: str, start: u64, end: u64) -> bool {
+    if end - start == 1u64 && s.byte(start) < 128u8 {
+        return false
+    }
+    let i = start
+    while i < end {
+        let dec = std.text.decode_char(s, i)
+        if is_spaceless_scalar(dec.c) {
+            return true
+        }
+        i += dec.len
+    }
+    false
+}

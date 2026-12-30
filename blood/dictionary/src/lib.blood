@@ -1,1 +1,539 @@
 namespace utter_dictionary
+
+/// Bit flag tagging a multi-scalar normalized grapheme cluster index inside compact `u32` Trie keys.
+priv const CLUSTER_KEY_BIT: u32 = 0x8000_0000u32
+
+/// A single dictionary replacement rule.
+@derive(Eq, Show)
+pub struct Rule {
+    pub term: str,
+    pub replacement: str,
+}
+
+priv struct PreparedRule {
+    rank: u64,
+    replacement: str,
+    starts_spaceless: bool,
+    ends_spaceless: bool,
+    starts_with_dot: bool,
+    allows_url: bool,
+    allows_email: bool,
+}
+
+priv struct TrieNode {
+    scalar_children: Map<u32, u64>,
+    cluster_children: Map<str, u64>,
+    terminal_rules: Vec<u64>,
+}
+
+/// Precompiled Unicode-aware case-insensitive Trie for single-pass O(N) dictionary replacement.
+/// Structurally satisfies `std.Portable + std.Storable` so it can live in `std.hot.try_box_new_shared`.
+pub struct CompiledReplacer {
+    priv rules: Vec<PreparedRule>,
+    priv nodes: Vec<TrieNode>,
+    priv root_ascii: Vec<i64>,
+}
+
+priv struct SortEntry {
+    offset: u64,
+    grapheme_len: u64,
+    term: str,
+    replacement: str,
+}
+
+@derive(Copy)
+priv struct Candidate {
+    rank: u64,
+    start_unit: u64,
+    end_unit: u64,
+    byte_start: u64,
+    byte_end: u64,
+    rule_index: u64,
+}
+
+priv fn new_trie_node() -> TrieNode {
+    TrieNode {
+        scalar_children: Map.new(),
+        cluster_children: Map.new(),
+        terminal_rules: Vec.new(),
+    }
+}
+
+/// Compute the canonical Trie key for grapheme cluster `s[start..end]`.
+/// Returns either a Unicode scalar (`< CLUSTER_KEY_BIT`) or `CLUSTER_KEY_BIT | idx` into `clusters`.
+priv fn canonical_key_at(s: str, start: u64, end: u64, mut clusters: Vec<str>) -> u32 {
+    let len = end - start
+    if len == 1u64 {
+        let b = s.byte(start)
+        if b < 128u8 {
+            return folded_ascii(b)
+        }
+    }
+    if len == 2u64 && s.byte(start) == 0x0Du8 && s.byte(start + 1u64) == 0x0Au8 {
+        return 0x20u32
+    }
+
+    let first_dec = std.text.decode_char(s, start)
+    if first_dec.len == len {
+        let c = first_dec.c
+        if c == 0x2019u32 || c == 0x2018u32 {
+            return 0x27u32
+        }
+        if std.text.is_whitespace(c) {
+            return 0x20u32
+        }
+        if std.text.decompose(c) is .None {
+            return std.text.lower_char(c)
+        }
+    }
+
+    // Multi-scalar cluster or decomposable scalar: NFC canonical composition then simple lowercase.
+    let decomposed: Vec<std.text.Char> = Vec.with_capacity(4u64)
+    let i = start
+    while i < end {
+        let dec = std.text.decode_char(s, i)
+        decompose_recursive(dec.c, mut decomposed)
+        i += dec.len
+    }
+    let composed = nfc_from_decomposed(mut decomposed)
+    if composed.len() == 1u64 {
+        return std.text.lower_char(composed[0u64])
+    }
+
+    let out = std.text.Builder.with_capacity(len)
+    for c in composed {
+        out.push_char(std.text.lower_char(c))
+    }
+    let idx = clusters.len().to_u32()
+    clusters.push(out.finish())
+    CLUSTER_KEY_BIT | idx
+}
+
+priv fn trie_child(node: TrieNode, key: u32, clusters: [str]) -> Option<u64> {
+    if (key & CLUSTER_KEY_BIT) == 0u32 {
+        node.scalar_children.get_cloned(key)
+    } else {
+        let idx = (key & (~CLUSTER_KEY_BIT)).to_u64()
+        node.cluster_children.get_cloned(clusters[idx])
+    }
+}
+
+priv fn has_valid_boundaries(
+    text: str,
+    lower: u64,
+    upper: u64,
+    starts_with_dot: bool,
+    starts_spaceless: bool,
+    ends_spaceless: bool,
+) -> bool {
+    let n = text.len()
+    let has_next = upper < n
+    let next_scalar: std.text.Char = 0u32
+    let after_next: u64 = upper
+
+    if has_next {
+        let next_dec = std.text.decode_char(text, upper)
+        next_scalar = next_dec.c
+        after_next = upper + next_dec.len
+        // Never split a base scalar from a trailing combining mark or joiner.
+        if is_combining_scalar(next_scalar) {
+            return false
+        }
+    }
+
+    if lower > 0u64 {
+        let prev_idx = std.text.char_start_before(text, lower)
+        let prev_scalar = std.text.decode_char(text, prev_idx).c
+
+        if !starts_spaceless && is_word_scalar(prev_scalar) && !is_spaceless_scalar(prev_scalar) {
+            return false
+        }
+        if prev_scalar == 0x2Du32 || prev_scalar == 0x2Fu32 || prev_scalar == 0x5Cu32 || prev_scalar == 0x40u32 {
+            return false
+        }
+        if prev_scalar == 0x2Eu32 {
+            if prev_idx > 0u64 {
+                let prev_prev_idx = std.text.char_start_before(text, prev_idx)
+                let prev_prev = std.text.decode_char(text, prev_prev_idx).c
+                if is_word_scalar(prev_prev) {
+                    return false
+                }
+                if prev_prev != 0x2Eu32 && !starts_with_dot {
+                    return false
+                }
+            } else if !starts_with_dot {
+                return false
+            }
+        }
+        if prev_scalar == 0x3Au32 && prev_idx > 0u64 {
+            let prev_prev_idx = std.text.char_start_before(text, prev_idx)
+            let prev_prev = std.text.decode_char(text, prev_prev_idx).c
+            if is_word_scalar(prev_prev) || prev_prev == 0x3Au32 {
+                return false
+            }
+        }
+    }
+
+    if has_next {
+        if !ends_spaceless && is_word_scalar(next_scalar) && !is_spaceless_scalar(next_scalar) {
+            return false
+        }
+        if next_scalar == 0x2Du32 || next_scalar == 0x2Fu32 || next_scalar == 0x5Cu32 || next_scalar == 0x40u32 {
+            return false
+        }
+        if next_scalar == 0x2Eu32 {
+            if after_next < n {
+                let next_next = std.text.decode_char(text, after_next).c
+                if is_word_scalar(next_next) {
+                    return false
+                }
+            }
+        } else if next_scalar == 0x3Au32 {
+            if after_next < n {
+                let next_next = std.text.decode_char(text, after_next).c
+                if is_word_scalar(next_next) || next_next == 0x2Fu32 || next_next == 0x3Au32 {
+                    return false
+                }
+            }
+        }
+    }
+
+    true
+}
+
+priv fn insert_candidate_at(mut v: Vec<Candidate>, at: u64, cand: Candidate) {
+    let n = v.len()
+    v.push(cand)
+    let k = n
+    while k > at {
+        v[k] = v[k - 1u64]
+        k -= 1u64
+    }
+    v[at] = cand
+}
+
+pub fn CompiledReplacer.compile(rules: [Rule]) -> CompiledReplacer {
+    let prepared: Vec<SortEntry> = Vec.with_capacity(rules.len())
+    let offset: u64 = 0u64
+    for rule in rules {
+        let trimmed = trim_unicode_whitespace(rule.term)
+        if !trimmed.is_empty() {
+            let term = to_nfc(trimmed)
+            let g_len = std.text.grapheme_count(term)
+            prepared.push(SortEntry {
+                offset: offset,
+                grapheme_len: g_len,
+                term: move term,
+                replacement: rule.replacement.clone(),
+            })
+        }
+        offset += 1u64
+    }
+
+    prepared.sort_by { (a: SortEntry, b: SortEntry) -> Ordering =>
+        if a.grapheme_len != b.grapheme_len {
+            if a.grapheme_len > b.grapheme_len { Ordering.Less } else { Ordering.Greater }
+        } else if a.offset < b.offset {
+            Ordering.Less
+        } else if a.offset > b.offset {
+            Ordering.Greater
+        } else {
+            Ordering.Equal
+        }
+    }
+
+    let compiled_rules: Vec<PreparedRule> = Vec.with_capacity(prepared.len())
+    let trie_nodes: Vec<TrieNode> = Vec.new()
+    trie_nodes.push(new_trie_node())
+    let ascii_root: Vec<i64> = Vec.filled(128u64, -1i64)
+    let scratch_clusters: Vec<str> = Vec.new()
+
+    let rank: u64 = 0u64
+    for entry in move prepared {
+        let term_len = entry.term.len()
+        if term_len == 0u64 {
+            rank += 1u64
+            continue
+        }
+        let first_end = std.text.next_grapheme(entry.term, 0u64)
+        let last_start = std.text.prev_grapheme(entry.term, term_len)
+
+        let rule_index = compiled_rules.len()
+        compiled_rules.push(PreparedRule {
+            rank: rank,
+            replacement: move entry.replacement,
+            starts_spaceless: is_spaceless_grapheme(entry.term, 0u64, first_end),
+            ends_spaceless: is_spaceless_grapheme(entry.term, last_start, term_len),
+            starts_with_dot: first_end == 1u64 && entry.term.byte(0u64) == 0x2Eu8,
+            allows_url: entry.term.contains("://"),
+            allows_email: entry.term.contains("@"),
+        })
+
+        let node_index: u64 = 0u64
+        let is_first: bool = true
+        let pos: u64 = 0u64
+        while pos < term_len {
+            let next_pos = std.text.next_grapheme(entry.term, pos)
+            scratch_clusters.clear()
+            let key = canonical_key_at(entry.term, pos, next_pos, mut scratch_clusters)
+            let is_cluster = (key & CLUSTER_KEY_BIT) != 0u32
+
+            if is_first && !is_cluster && key < 128u32 {
+                let code = key.to_u64()
+                let existing = ascii_root[code]
+                if existing >= 0i64 {
+                    node_index = existing.to_u64()
+                } else {
+                    let new_index = trie_nodes.len()
+                    trie_nodes.push(new_trie_node())
+                    ascii_root[code] = new_index.to_i64()
+                    trie_nodes[0u64].scalar_children.insert(key, new_index)
+                    node_index = new_index
+                }
+            } else if !is_cluster {
+                if trie_nodes[node_index].scalar_children.get_cloned(key) is .Some(next) {
+                    node_index = next
+                } else {
+                    let new_index = trie_nodes.len()
+                    trie_nodes.push(new_trie_node())
+                    trie_nodes[node_index].scalar_children.insert(key, new_index)
+                    node_index = new_index
+                }
+            } else {
+                let c_idx = (key & (~CLUSTER_KEY_BIT)).to_u64()
+                let cluster_str = scratch_clusters[c_idx].clone()
+                if trie_nodes[node_index].cluster_children.get_cloned(cluster_str) is .Some(next) {
+                    node_index = next
+                } else {
+                    let new_index = trie_nodes.len()
+                    trie_nodes.push(new_trie_node())
+                    trie_nodes[node_index].cluster_children.insert(move cluster_str, new_index)
+                    node_index = new_index
+                }
+            }
+
+            is_first = false
+            pos = next_pos
+        }
+        trie_nodes[node_index].terminal_rules.push(rule_index)
+        rank += 1u64
+    }
+
+    CompiledReplacer {
+        rules: move compiled_rules,
+        nodes: move trie_nodes,
+        root_ascii: move ascii_root,
+    }
+}
+
+pub fn CompiledReplacer.is_empty(c: CompiledReplacer) -> bool {
+    c.rules.is_empty()
+}
+
+pub fn CompiledReplacer.replace(c: CompiledReplacer, text: str) -> str {
+    if c.rules.is_empty() || text.is_empty() {
+        return text.clone()
+    }
+
+    let n = text.len()
+    let keys: Vec<u32> = Vec.with_capacity(n)
+    let positions: Vec<u64> = Vec.with_capacity(n + 1u64)
+    let clusters: Vec<str> = Vec.new()
+
+    if std.text.is_ascii(text) {
+        let i: u64 = 0u64
+        while i < n {
+            let b = text.byte(i)
+            positions.push(i)
+            let next = i + 1u64
+            if b == 0x0Du8 && next < n && text.byte(next) == 0x0Au8 {
+                keys.push(0x20u32)
+                i = next + 1u64
+                continue
+            }
+            keys.push(folded_ascii(b))
+            i = next
+        }
+        positions.push(n)
+    } else {
+        let i: u64 = 0u64
+        while i < n {
+            positions.push(i)
+            let b = text.byte(i)
+            if b < 0x80u8 {
+                let next_byte_idx = i + 1u64
+                if next_byte_idx == n {
+                    keys.push(folded_ascii(b))
+                    i = n
+                    continue
+                }
+                let next_b = text.byte(next_byte_idx)
+                if next_b < 0x80u8 {
+                    if b == 0x0Du8 && next_b == 0x0Au8 {
+                        keys.push(0x20u32)
+                        i = next_byte_idx + 1u64
+                    } else {
+                        keys.push(folded_ascii(b))
+                        i = next_byte_idx
+                    }
+                    continue
+                }
+            }
+            let next_g = std.text.next_grapheme(text, i)
+            keys.push(canonical_key_at(text, i, next_g, mut clusters))
+            i = next_g
+        }
+        positions.push(n)
+    }
+
+    // Lazily compute protected URL and email spans only when a matching rule needs them.
+    let url_spans: Option<Vec<ByteSpan>> = .None
+    let email_spans: Option<Vec<ByteSpan>> = .None
+
+    let candidates: Vec<Candidate> = Vec.new()
+    let unit_count = keys.len()
+    let cluster_slice = clusters.view_of()
+
+    for start in 0u64..unit_count {
+        let first_key = keys[start]
+        let first_node: i64 = if (first_key & CLUSTER_KEY_BIT) == 0u32 && first_key < 128u32 {
+            c.root_ascii[first_key.to_u64()]
+        } else if trie_child(c.nodes[0u64], first_key, cluster_slice) is .Some(next) {
+            next.to_i64()
+        } else {
+            -1i64
+        }
+        if first_node < 0i64 {
+            continue
+        }
+
+        let node_index = first_node.to_u64()
+        let end = start + 1u64
+        while true {
+            let terminals = c.nodes[node_index].terminal_rules.view_of()
+            if !terminals.is_empty() {
+                let byte_start = positions[start]
+                let byte_end = positions[end]
+                for rule_index in terminals {
+                    let rule = c.rules[rule_index]
+                    if !rule.allows_url {
+                        if url_spans is .None {
+                            let computed = if text.contains("://") {
+                                protected_url_spans(text)
+                            } else {
+                                Vec.new()
+                            }
+                            url_spans = .Some(move computed)
+                        }
+                        if url_spans is .Some(spans) {
+                            if !spans.is_empty() && intersects_sorted(spans.view_of(), byte_start, byte_end) {
+                                continue
+                            }
+                        }
+                    }
+                    if !rule.allows_email {
+                        if email_spans is .None {
+                            let computed = if text.contains("@") {
+                                protected_email_spans(text)
+                            } else {
+                                Vec.new()
+                            }
+                            email_spans = .Some(move computed)
+                        }
+                        if email_spans is .Some(spans) {
+                            if !spans.is_empty() && intersects_sorted(spans.view_of(), byte_start, byte_end) {
+                                continue
+                            }
+                        }
+                    }
+                    if !has_valid_boundaries(
+                        text,
+                        byte_start,
+                        byte_end,
+                        rule.starts_with_dot,
+                        rule.starts_spaceless,
+                        rule.ends_spaceless,
+                    ) {
+                        continue
+                    }
+                    candidates.push(Candidate {
+                        rank: rule.rank,
+                        start_unit: start,
+                        end_unit: end,
+                        byte_start: byte_start,
+                        byte_end: byte_end,
+                        rule_index: rule_index,
+                    })
+                }
+            }
+            if end >= unit_count {
+                break
+            }
+            let .Some(next_node) = trie_child(c.nodes[node_index], keys[end], cluster_slice) else {
+                break
+            }
+            node_index = next_node
+            end += 1u64
+        }
+    }
+
+    if candidates.is_empty() {
+        return text.clone()
+    }
+
+    // Sort in exact priority order: longest term first, ties by dictionary order, then left-to-right.
+    candidates.sort_by { (a: Candidate, b: Candidate) -> Ordering =>
+        if a.rank != b.rank {
+            if a.rank < b.rank { Ordering.Less } else { Ordering.Greater }
+        } else if a.start_unit < b.start_unit {
+            Ordering.Less
+        } else if a.start_unit > b.start_unit {
+            Ordering.Greater
+        } else {
+            Ordering.Equal
+        }
+    }
+
+    // Select non-overlapping matches using O(log C) binary search on accepted unit ranges.
+    let selected: Vec<Candidate> = Vec.with_capacity(candidates.len())
+    for cand in candidates {
+        let lo: u64 = 0u64
+        let hi: u64 = selected.len()
+        while lo < hi {
+            let mid = lo + ((hi - lo) >> 1u64)
+            if selected[mid].end_unit <= cand.start_unit {
+                lo = mid + 1u64
+            } else {
+                hi = mid
+            }
+        }
+        if lo < selected.len() && selected[lo].start_unit < cand.end_unit {
+            continue
+        }
+        insert_candidate_at(mut selected, lo, cand)
+    }
+
+    // Build output in a single forward pass with zero cascading.
+    let out = std.text.Builder.with_capacity(n)
+    let cursor: u64 = 0u64
+    for m in selected {
+        if m.byte_start > cursor {
+            out.push_str_range(text, cursor, m.byte_start - cursor)
+        }
+        out.push_str(c.rules[m.rule_index].replacement)
+        cursor = m.byte_end
+    }
+    if cursor < n {
+        out.push_str_range(text, cursor, n - cursor)
+    }
+    out.finish()
+}
+
+/// Longest match wins; ties use dictionary order. Replacements never feed into other rules.
+pub fn replace(text: str, rules: [Rule]) -> str {
+    if rules.is_empty() || text.is_empty() {
+        return text.clone()
+    }
+    let compiled = CompiledReplacer.compile(rules)
+    compiled.replace(text)
+}
