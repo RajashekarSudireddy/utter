@@ -3,7 +3,11 @@ import Foundation
 // Keep URL validation at the boundary; no forced unwraps in network request paths.
 enum OpenRouterEndpoint {
     static func url(_ value: String) throws -> URL {
-        guard let url = URL(string: value), url.scheme == "https", url.host == "openrouter.ai" else {
+        UtterCoreBridge.ensureThread()
+        let valid = UtterCoreBridge.withUTF8(value) { ptr, len in
+            utter_openrouter_validate_endpoint(ptr, len)
+        }
+        guard valid, let url = URL(string: value) else {
             throw UtterError.message("Invalid OpenRouter endpoint.")
         }
         return url
@@ -34,10 +38,21 @@ enum OpenRouterKeyTest {
         return request
     }
     static func decode(_ data: Data, status: Int) throws -> OpenRouterKeyInfo {
-        try OpenRouterRequestBuilder.validate(status, data: data)
-        struct Response: Decodable { let data: OpenRouterKeyInfo }
-        do { return try JSONDecoder().decode(Response.self, from: data).data }
-        catch { throw UtterError.message("OpenRouter returned unreadable key information. Try again.") }
+        let code = Int32(clamping: status)
+        var usage: Double = 0
+        var hasLimit = false
+        var limit: Double = 0
+        _ = try UtterCoreBridge.withData(data) { ptr, len in
+            try UtterCoreBridge.callBytes(initialCapacity: 256) { outPtr, outLen, outHandle, outStatus in
+                utter_openrouter_decode_key_info(
+                    code,
+                    ptr, len,
+                    &usage, &hasLimit, &limit,
+                    outPtr, outLen, outHandle, outStatus
+                )
+            }
+        }
+        return OpenRouterKeyInfo(usage: usage, limitRemaining: hasLimit ? limit : nil)
     }
     static func test(key: String, session: URLSession = .shared) async throws -> OpenRouterKeyInfo {
         let (data, response) = try await session.data(for: request(key: key))

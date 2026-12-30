@@ -11,33 +11,40 @@ struct CleanupChatModel: Decodable, Identifiable, Sendable {
         let default_enabled: Bool?
     }
     static let recommendedIDs = ["google/gemini-2.5-flash-lite", "openai/gpt-4.1-nano", "anthropic/claude-haiku-4.5"]
-    private static let recommendedIDSet: Set<String> = Set(recommendedIDs)
 
     static func isReasoningModelID(_ rawID: String) -> Bool {
-        let id = rawID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if recommendedIDSet.contains(id) { return false }
-        let model = id.lastIndex(of: "/").map { id[id.index(after: $0)...] } ?? id[...]
-        return id.contains("reasoning") || id.contains("thinking")
-            || id.contains("deepseek-r1") || id.contains("qwq")
-            || model == "o1" || model.hasPrefix("o1-")
-            || model == "o3" || model.hasPrefix("o3-")
-            || model == "o4" || model.hasPrefix("o4-")
-    }
-    var isSlowForDictation: Bool {
-        let id = id.lowercased()
-        if id == "openrouter/free" || id.hasSuffix(":free") { return true }
-        // These measured fast choices support disabling optional reasoning in our request.
-        if Self.recommendedIDSet.contains(id) { return false }
-        if reasoning?.mandatory == true || reasoning?.default_enabled == true
-            || supported_parameters?.contains("reasoning") == true
-            || Self.isReasoningModelID(id) {
-            return true
+        UtterCoreBridge.ensureThread()
+        return UtterCoreBridge.withUTF8(rawID) { ptr, len in
+            utter_cleanup_is_reasoning_model(ptr, len)
         }
-        let lowerName = name.lowercased()
-        return lowerName.contains("reasoning") || lowerName.contains("thinking")
     }
+
+    var isSlowForDictation: Bool {
+        UtterCoreBridge.ensureThread()
+        let mandatory = reasoning?.mandatory == true
+        let defaultEnabled = reasoning?.default_enabled == true
+        let supportsReasoning = supported_parameters?.contains("reasoning") == true
+        return UtterCoreBridge.withUTF8(id) { idPtr, idLen in
+            UtterCoreBridge.withUTF8(name) { namePtr, nameLen in
+                utter_cleanup_is_slow_model(
+                    idPtr, idLen,
+                    namePtr, nameLen,
+                    mandatory, defaultEnabled, supportsReasoning
+                )
+            }
+        }
+    }
+
     var pickerLabel: String {
-        isSlowForDictation ? "\(name) — slow, not recommended for dictation" : name
+        let slow = isSlowForDictation
+        return UtterCoreBridge.withUTF8(name) { ptr, len in
+            UtterCoreBridge.callStringOrFallback(
+                fallback: name,
+                initialCapacity: max(128, len + 64)
+            ) { outPtr, outLen, outHandle, outStatus in
+                utter_cleanup_model_picker_label(ptr, len, slow, outPtr, outLen, outHandle, outStatus)
+            }
+        }
     }
     struct Architecture: Decodable, Sendable {
         let output_modalities: [String]?
@@ -45,84 +52,57 @@ struct CleanupChatModel: Decodable, Identifiable, Sendable {
 }
 
 struct OpenRouterCleanupRequestBuilder {
-    private static let jsonDecoder = JSONDecoder()
-
     static func request(text: String, prompt: CleanupPromptBuilder, model: String, key: String) throws -> URLRequest {
-        let sanitizedKey = key.utf8.contains(where: { $0 <= 0x20 }) ? APIKeyStore.normalize(key) : key
-        guard !sanitizedKey.isEmpty else {
-            throw UtterError.message("Add your OpenRouter API key in Settings.")
+        let toneCode = UtterCoreBridge.toneCode(prompt.tone)
+        let encodedHints = UtterCoreBridge.encodeStringList(prompt.hints)
+        let body = try UtterCoreBridge.withUTF8(text) { textPtr, textLen in
+            try UtterCoreBridge.withBytes(encodedHints) { hintsPtr, hintsLen in
+                try UtterCoreBridge.withUTF8(model) { modelPtr, modelLen in
+                    try UtterCoreBridge.withUTF8(key) { keyPtr, keyLen in
+                        try UtterCoreBridge.callBytes(initialCapacity: textLen + hintsLen + 4096) { outPtr, outLen, outHandle, outStatus in
+                            utter_openrouter_build_cleanup_body(
+                                textPtr, textLen,
+                                toneCode,
+                                hintsPtr, hintsLen,
+                                modelPtr, modelLen,
+                                keyPtr, keyLen,
+                                outPtr, outLen, outHandle, outStatus
+                            )
+                        }
+                    }
+                }
+            }
         }
-        let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedModel.isEmpty else {
-            throw UtterError.message("Choose a cleanup model in Settings.")
+        let sanitizedKey = try UtterCoreBridge.withUTF8(key) { keyPtr, keyLen in
+            try UtterCoreBridge.callString(initialCapacity: max(128, keyLen)) { outPtr, outLen, outHandle, outStatus in
+                utter_openrouter_normalize_key(keyPtr, keyLen, outPtr, outLen, outHandle, outStatus)
+            }
         }
         var request = URLRequest(url: try OpenRouterEndpoint.url("https://openrouter.ai/api/v1/chat/completions"))
         request.httpMethod = "POST"
         request.timeoutInterval = TimedCleanupEngine.deadlineSeconds
         request.setValue("Bearer \(sanitizedKey)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let estimatedInputTokens = (text.utf8.count + 2) / 3
-        let isReasoning = CleanupChatModel.isReasoningModelID(trimmedModel)
-        // Conservative UTF-8 token estimate; reserve generous headroom so reasoning models do not truncate at finish_reason=length.
-        let maxTokens = min(16_384, estimatedInputTokens * 2 + (isReasoning ? 2_048 : 1_024))
-        var body: [String: Any] = [
-            "model": trimmedModel, "stream": false,
-            "provider": ["sort": "latency"],
-            "max_tokens": maxTokens,
-            "messages": [["role": "system", "content": prompt.systemPrompt],
-                         ["role": "user", "content": prompt.userPrompt(for: text)]]
-        ]
-        if !isReasoning {
-            body["temperature"] = 0
-            body["reasoning"] = ["enabled": false]
-        }
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        request.httpBody = body
         return request
     }
 
     static func validate(_ status: Int, data: Data) throws {
-        switch status {
-        case 200..<300: return
-        case 401: throw UtterError.message("OpenRouter rejected the API key. Update it in Settings.")
-        case 402: throw UtterError.message("OpenRouter is out of credits.")
-        case 408, 504: throw CleanupTimeoutError()
-        default:
-            if let message = (try? jsonDecoder.decode(OpenRouterErrorResponse.self, from: data))?.error.message?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty {
-                throw UtterError.message("OpenRouter cleanup failed (HTTP \(status)): \(message)")
+        let code = Int32(clamping: status)
+        _ = try UtterCoreBridge.withData(data) { ptr, len in
+            try UtterCoreBridge.callBytes(initialCapacity: 256) { outPtr, outLen, outHandle, outStatus in
+                utter_openrouter_validate_cleanup_status(code, ptr, len, outPtr, outLen, outHandle, outStatus)
             }
-            throw UtterError.message("OpenRouter cleanup failed (HTTP \(status)).")
         }
     }
 
     static func decode(_ data: Data, status: Int) throws -> String {
-        try validate(status, data: data)
-        struct Response: Decodable {
-            struct Choice: Decodable {
-                struct Message: Decodable { let content: String? }
-                let message: Message
-                let finish_reason: String?
+        let code = Int32(clamping: status)
+        return try UtterCoreBridge.withData(data) { ptr, len in
+            try UtterCoreBridge.callString(initialCapacity: max(512, len)) { outPtr, outLen, outHandle, outStatus in
+                utter_openrouter_decode_cleanup(code, ptr, len, outPtr, outLen, outHandle, outStatus)
             }
-            let choices: [Choice]?
-            let error: OpenRouterErrorResponse.APIError?
         }
-        let response: Response
-        do { response = try jsonDecoder.decode(Response.self, from: data) }
-        catch { throw UtterError.message("OpenRouter returned an unreadable cleanup response.") }
-        if let error = response.error {
-            if let message = error.message?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty {
-                throw UtterError.message("OpenRouter cleanup failed: \(message)")
-            }
-            throw UtterError.message("OpenRouter cleanup failed.")
-        }
-        guard let choice = response.choices?.first,
-              choice.finish_reason == "stop", let rawContent = choice.message.content else {
-            throw UtterError.message("OpenRouter did not return a complete cleaned transcript.")
-        }
-        let text = CleanupPromptBuilder.sanitizeOutput(rawContent)
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw UtterError.message("OpenRouter did not return a complete cleaned transcript.")
-        }
-        return text
     }
 }
 
@@ -156,11 +136,13 @@ struct OpenRouterCleanupRequestBuilder {
             var request = URLRequest(url: try OpenRouterEndpoint.url("https://openrouter.ai/api/v1/models"))
             request.timeoutInterval = 10
             let (data, response) = try await session.data(for: request)
-            try OpenRouterCleanupRequestBuilder.validate((response as? HTTPURLResponse)?.statusCode ?? 0, data: data)
-            struct Response: Decodable { let data: [CleanupChatModel] }
-            return try JSONDecoder().decode(Response.self, from: data).data
-                .filter { $0.architecture?.output_modalities?.contains("text") ?? true }
-                .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+            let status = Int32(clamping: (response as? HTTPURLResponse)?.statusCode ?? 0)
+            let encoded = try UtterCoreBridge.withData(data) { ptr, len in
+                try UtterCoreBridge.callBytes(initialCapacity: max(4096, len / 4)) { outPtr, outLen, outHandle, outStatus in
+                    utter_openrouter_decode_cleanup_models(status, ptr, len, outPtr, outLen, outHandle, outStatus)
+                }
+            }
+            return UtterCoreBridge.decodeCleanupModels(encoded)
         }.value
     }
 }
