@@ -1,0 +1,129 @@
+namespace utter_state
+
+priv const RELEASING_ERR: str = "Apple speech assets for this language are being changed. Try again."
+priv const INSTALLING_ERR: str = "Another speech asset download is in progress. Try again when it finishes."
+priv const FULL_RESERVATIONS_ERR: str = "Apple speech language reservations are full. Stop dictation, then retry the download."
+
+/// Normalizes a BCP-47 locale identifier to its canonical ASCII-lowercase key.
+pub fn canonical_locale_key(bcp47: str) -> str {
+    std.text.ascii_lower_str(bcp47)
+}
+
+/// Tracks active speech locale users, in-flight asset releases, and download serialization,
+/// matching `SpeechLocaleReservations.swift`.
+pub struct LocaleReservationTracker {
+    priv users: Map<str, u64>,
+    priv releasing: Set<str>,
+    priv installing: bool,
+}
+
+pub fn LocaleReservationTracker.new() -> LocaleReservationTracker {
+    LocaleReservationTracker {
+        users: Map.new(),
+        releasing: Set.new(),
+        installing: false,
+    }
+}
+
+pub fn LocaleReservationTracker.begin_using(mut t: LocaleReservationTracker, key: str) -> Result<(), str> {
+    let id = canonical_locale_key(key)
+    if t.releasing.contains_str(id) {
+        return .Err(RELEASING_ERR)
+    }
+    let current = match t.users.get_view_str(id) {
+        .Some(count) => count,
+        .None => 0u64,
+    }
+    t.users.insert(move id, current + 1u64)
+    .Ok(())
+}
+
+pub fn LocaleReservationTracker.end_using(mut t: LocaleReservationTracker, key: str) {
+    let id = canonical_locale_key(key)
+    let current = match t.users.get_view_str(id) {
+        .Some(count) => count,
+        .None => 0u64,
+    }
+    if current > 1u64 {
+        t.users.insert(move id, current - 1u64)
+    } else if current == 1u64 {
+        let _ = t.users.remove(id)
+    }
+}
+
+pub fn LocaleReservationTracker.begin_install(mut t: LocaleReservationTracker) -> Result<(), str> {
+    if t.installing {
+        return .Err(INSTALLING_ERR)
+    }
+    t.installing = true
+    .Ok(())
+}
+
+pub fn LocaleReservationTracker.end_install(mut t: LocaleReservationTracker) {
+    t.installing = false
+}
+
+pub fn LocaleReservationTracker.mark_releasing(mut t: LocaleReservationTracker, key: str) {
+    let id = canonical_locale_key(key)
+    let _ = t.releasing.insert(move id)
+}
+
+pub fn LocaleReservationTracker.unmark_releasing(mut t: LocaleReservationTracker, key: str) {
+    let id = canonical_locale_key(key)
+    let _ = t.releasing.remove(id)
+}
+
+pub fn LocaleReservationTracker.is_in_use(t: LocaleReservationTracker, key: str) -> bool {
+    let id = canonical_locale_key(key)
+    t.users.contains_str(id)
+}
+
+pub fn LocaleReservationTracker.is_releasing(t: LocaleReservationTracker, key: str) -> bool {
+    let id = canonical_locale_key(key)
+    t.releasing.contains_str(id)
+}
+
+pub fn LocaleReservationTracker.is_installing(t: LocaleReservationTracker) -> bool {
+    t.installing
+}
+
+/// Returns the ordered list of unused reserved locale keys eligible for eviction when
+/// installing `target_key` under capacity `max_reserved`.
+///
+/// - Returns an empty `Vec` if `target_key` is already reserved or `reserved_keys.len() < max_reserved`.
+/// - Returns all ordered unused candidates when at least `reserved_keys.len() - max_reserved + 1`
+///   unused locales exist, allowing callers to stop once count drops below `max_reserved` and
+///   automatically try the next candidate if an earlier release fails.
+/// - Returns `.Err(...)` when fewer than the required number of unused locales exist.
+pub fn LocaleReservationTracker.select_eviction_candidates(
+    t: LocaleReservationTracker,
+    reserved_keys: [str],
+    target_key: str,
+    max_reserved: u64,
+) -> Result<Vec<str>, str> {
+    let target = canonical_locale_key(target_key)
+    for k in reserved_keys {
+        if canonical_locale_key(k) == target {
+            return .Ok([])
+        }
+    }
+    let count = reserved_keys.len()
+    if count < max_reserved {
+        return .Ok([])
+    }
+    if max_reserved == 0u64 {
+        return .Err(FULL_RESERVATIONS_ERR)
+    }
+    let needed = count - max_reserved + 1u64
+    let candidates: Vec<str> = []
+    for k in reserved_keys {
+        let id = canonical_locale_key(k)
+        if !t.users.contains_str(id) {
+            candidates.push(move id)
+        }
+    }
+    if candidates.len() < needed {
+        return .Err(FULL_RESERVATIONS_ERR)
+    }
+    .Ok(move candidates)
+}

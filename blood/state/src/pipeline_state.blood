@@ -1,0 +1,174 @@
+namespace utter_state
+
+/// Pipeline lifecycle phases matching `DictationPipeline.State`.
+@derive(Copy, Eq, Show)
+pub enum PipelinePhase {
+    Idle,
+    Recording,
+    Transcribing,
+    Cleaning,
+    Inserting,
+    Error,
+}
+
+/// Pure core state machine for `DictationPipeline`: phase transitions, generation
+/// tokens, post-paste commit tracking, error recovery, and shutdown lock.
+pub struct PipelineCoreState {
+    pub phase: PipelinePhase,
+    pub error_message: str,
+    pub generation: u64,
+    pub committed_generation: Option<u64>,
+    pub is_shutting_down: bool,
+    pub last_transcript: str,
+}
+
+pub fn PipelineCoreState.new() -> PipelineCoreState {
+    PipelineCoreState {
+        phase: .Idle,
+        error_message: "",
+        generation: 0u64,
+        committed_generation: .None,
+        is_shutting_down: false,
+        last_transcript: "",
+    }
+}
+
+pub fn PipelineCoreState.can_start(s: PipelineCoreState) -> bool {
+    !s.is_shutting_down && (s.phase == .Idle || s.phase == .Error)
+}
+
+pub fn PipelineCoreState.has_cancelable_work(s: PipelineCoreState) -> bool {
+    match s.phase {
+        .Recording | .Transcribing | .Cleaning => true,
+        .Inserting => match s.committed_generation {
+            .Some(g) => g != s.generation,
+            .None => true,
+        },
+        .Idle | .Error => false,
+    }
+}
+
+pub fn PipelineCoreState.is_current(s: PipelineCoreState, gen: u64) -> bool {
+    s.generation == gen
+}
+
+pub fn PipelineCoreState.phase_label(s: PipelineCoreState) -> str {
+    match s.phase {
+        .Idle => "Ready to dictate",
+        .Recording => "Recording",
+        .Transcribing => "Transcribing\u{2026}",
+        .Cleaning => "Preparing text\u{2026}",
+        .Inserting => "Pasting\u{2026}",
+        .Error => s.error_message.clone(),
+    }
+}
+
+pub fn PipelineCoreState.start_recording(mut s: PipelineCoreState) -> Option<u64> {
+    if !s.can_start() {
+        return .None
+    }
+    s.generation = s.generation + 1u64
+    s.committed_generation = .None
+    s.error_message = ""
+    s.phase = .Recording
+    .Some(s.generation)
+}
+
+pub fn PipelineCoreState.begin_transcribing(mut s: PipelineCoreState, gen: u64) -> bool {
+    if s.phase == .Recording && s.generation == gen {
+        s.phase = .Transcribing
+        true
+    } else {
+        false
+    }
+}
+
+pub fn PipelineCoreState.begin_cleaning(mut s: PipelineCoreState, gen: u64) -> bool {
+    if s.phase == .Transcribing && s.generation == gen {
+        s.phase = .Cleaning
+        true
+    } else {
+        false
+    }
+}
+
+pub fn PipelineCoreState.begin_inserting(mut s: PipelineCoreState, gen: u64, transcript: str) -> bool {
+    if (s.phase == .Transcribing || s.phase == .Cleaning) && s.generation == gen {
+        s.last_transcript = transcript.clone()
+        s.phase = .Inserting
+        true
+    } else {
+        false
+    }
+}
+
+pub fn PipelineCoreState.mark_committed(mut s: PipelineCoreState, gen: u64) {
+    if s.generation == gen {
+        s.committed_generation = .Some(gen)
+    }
+}
+
+pub fn PipelineCoreState.finish_insertion(mut s: PipelineCoreState, gen: u64) -> bool {
+    let committed = match s.committed_generation {
+        .Some(g) => g == gen,
+        .None => false,
+    }
+    let current = s.generation == gen
+    if current {
+        s.phase = .Idle
+    }
+    committed || current
+}
+
+pub fn PipelineCoreState.cancel(mut s: PipelineCoreState) -> bool {
+    let was_idle_or_error = s.phase == .Idle || s.phase == .Error
+    s.generation = s.generation + 1u64
+    s.committed_generation = .None
+    if !was_idle_or_error {
+        s.phase = .Idle
+        true
+    } else {
+        false
+    }
+}
+
+pub fn PipelineCoreState.fail(mut s: PipelineCoreState, message: str) {
+    s.error_message = message.clone()
+    s.phase = .Error
+}
+
+pub fn PipelineCoreState.fail_if_current(mut s: PipelineCoreState, gen: u64, message: str) -> bool {
+    if s.generation == gen {
+        s.error_message = message.clone()
+        s.phase = .Error
+        true
+    } else {
+        false
+    }
+}
+
+pub fn PipelineCoreState.dismiss_error(mut s: PipelineCoreState) {
+    if s.phase == .Error {
+        s.phase = .Idle
+        s.error_message = ""
+    }
+}
+
+pub fn PipelineCoreState.begin_shutdown(mut s: PipelineCoreState) {
+    s.is_shutting_down = true
+    let _ = s.cancel()
+}
+
+/// Formats dictation latency matching `DictationLatency.label`:
+/// `"STT %.1f s · Cleanup %.1f s · Total %.1f s"`.
+pub fn format_latency_label(stt_s: f64, cleanup_s: f64, total_s: f64) -> str {
+    let out = std.text.with_capacity(48u64)
+    out.push("STT ")
+    std.text.push_f64_ties_even(mut out, stt_s, 1u8)
+    out.push(" s \u{00B7} Cleanup ")
+    std.text.push_f64_ties_even(mut out, cleanup_s, 1u8)
+    out.push(" s \u{00B7} Total ")
+    std.text.push_f64_ties_even(mut out, total_s, 1u8)
+    out.push(" s")
+    out
+}
