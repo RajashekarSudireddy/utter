@@ -47,14 +47,12 @@ protocol STTModelCatalog: Sendable {
 
 struct OpenRouterSTTModelCatalog: STTModelCatalog {
     static let recommendedIDs = ["openai/gpt-4o-mini-transcribe", "deepgram/nova-3"]
-    private static let slowIDs: Set<String> = [
-        "microsoft/mai-transcribe-2",
-        "meta/muse-voice-transcribe-1.0",
-        "openai/whisper-large-v3-turbo"
-    ]
     func models() async throws -> [STTModel] { try await OpenRouterTranscriptionEngine.models() }
     func isSlow(_ model: STTModel) -> Bool {
-        Self.slowIDs.contains(model.id)
+        UtterCoreBridge.ensureThread()
+        return UtterCoreBridge.withUTF8(model.id) { ptr, len in
+            utter_openrouter_is_slow_stt_model(ptr, len)
+        }
     }
 }
 
@@ -121,82 +119,56 @@ enum OpenRouterNetwork {
     }
 }
 
-struct OpenRouterErrorResponse: Decodable, Sendable {
-    let error: APIError
-    struct APIError: Decodable, Sendable {
-        let message: String?
-        let code: Int?
-        init(message: String?, code: Int? = nil) {
-            self.message = message
-            self.code = code
-        }
-        init(from decoder: Decoder) throws {
-            let container = try decoder.container(keyedBy: CodingKeys.self)
-            message = try container.decodeIfPresent(String.self, forKey: .message)
-            if let intCode = try? container.decodeIfPresent(Int.self, forKey: .code) {
-                code = intCode
-            } else if let strCode = try? container.decodeIfPresent(String.self, forKey: .code) {
-                code = Int(strCode)
-            } else {
-                code = nil
-            }
-        }
-        private enum CodingKeys: String, CodingKey { case message, code }
-    }
-}
-
 struct OpenRouterRequestBuilder {
     static let englishPrompt = "Transcribe and translate the spoken audio into fluent English. Always output English text only, even when the speaker uses another language or mixes languages."
-    private static let jsonDecoder = JSONDecoder()
 
     static func providerPrompt(for hints: [String]?) -> String {
         guard let hints, !hints.isEmpty else { return englishPrompt }
-        let boundedHints = DictionaryHints.bounded(hints)
-        guard !boundedHints.isEmpty else { return englishPrompt }
-        return englishPrompt + " Expected vocabulary: " + boundedHints.joined(separator: ", ")
+        let encodedHints = UtterCoreBridge.encodeStringList(hints)
+        return UtterCoreBridge.withBytes(encodedHints) { ptr, len in
+            UtterCoreBridge.callStringOrFallback(
+                fallback: englishPrompt,
+                initialCapacity: max(512, englishPrompt.utf8.count + len + 64)
+            ) { outPtr, outLen, outHandle, outStatus in
+                utter_openrouter_provider_prompt(ptr, len, outPtr, outLen, outHandle, outStatus)
+            }
+        }
     }
 
     static func transcription(audio: Data, format: String, model: String, key: String, hints: [String]?, language: String? = nil) throws -> URLRequest {
-        let sanitizedKey = key.utf8.contains(where: { $0 <= 0x20 }) ? APIKeyStore.normalize(key) : key
-        guard !sanitizedKey.isEmpty else {
-            throw UtterError.permanent("Add your OpenRouter API key in Settings.")
+        let hasLanguage = language != nil
+        let languageValue = language ?? ""
+        let hasHints = hints != nil
+        let encodedHints = hints.map(UtterCoreBridge.encodeStringList) ?? []
+        let initialCapacity = (audio.count * 4) / 3 + 1024
+        let body = try UtterCoreBridge.withData(audio) { audioPtr, audioLen in
+            try UtterCoreBridge.withUTF8(format) { formatPtr, formatLen in
+                try UtterCoreBridge.withUTF8(model) { modelPtr, modelLen in
+                    try UtterCoreBridge.withUTF8(key) { keyPtr, keyLen in
+                        try UtterCoreBridge.withUTF8(languageValue) { langPtr, langLen in
+                            try UtterCoreBridge.withBytes(encodedHints) { hintsPtr, hintsLen in
+                                try UtterCoreBridge.callBytes(initialCapacity: initialCapacity) { outPtr, outLen, outHandle, outStatus in
+                                    utter_openrouter_build_transcription_body(
+                                        audioPtr, audioLen,
+                                        formatPtr, formatLen,
+                                        modelPtr, modelLen,
+                                        keyPtr, keyLen,
+                                        hasLanguage, hasLanguage ? langPtr : nil, hasLanguage ? langLen : 0,
+                                        hasHints, hasHints ? hintsPtr : nil, hasHints ? hintsLen : 0,
+                                        outPtr, outLen, outHandle, outStatus
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
-        let trimmedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedModel.isEmpty else {
-            throw UtterError.permanent("Choose a transcription model in Settings.")
+        let sanitizedKey = try UtterCoreBridge.withUTF8(key) { keyPtr, keyLen in
+            try UtterCoreBridge.callString(initialCapacity: max(128, keyLen)) { outPtr, outLen, outHandle, outStatus in
+                utter_openrouter_normalize_key(keyPtr, keyLen, outPtr, outLen, outHandle, outStatus)
+            }
         }
-        // Serialize small metadata with JSONSerialization and stream raw base64 UTF-8 bytes directly
-        // to avoid copying megabytes through String + NSString + JSON '/' escaping.
-        var metadata: [String: Any] = [
-            "model": trimmedModel,
-            "response_format": "json"
-        ]
-        if let trimmedLanguage = language?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmedLanguage.isEmpty {
-            metadata["language"] = trimmedLanguage
-        }
-        var options: [String: Any] = [:]
-        if trimmedModel.hasPrefix("openai/") || trimmedModel.hasPrefix("groq/") {
-            let prompt = providerPrompt(for: hints)
-            if trimmedModel.hasPrefix("openai/") { options["openai"] = ["prompt": prompt] }
-            if trimmedModel.hasPrefix("groq/") { options["groq"] = ["prompt": prompt] }
-        }
-        if !options.isEmpty { metadata["provider"] = ["options": options] }
-
-        let metadataBytes = try JSONSerialization.data(withJSONObject: metadata)
-        let formatJSON = try JSONSerialization.data(withJSONObject: [format])
-        // formatJSON is ["wav"], extract `"wav"` slice (drop '[' and ']').
-        let quotedFormat = formatJSON.subdata(in: 1..<(formatJSON.count - 1))
-        let base64Audio = audio.base64EncodedData()
-
-        var body = Data(capacity: metadataBytes.count + base64Audio.count + quotedFormat.count + 48)
-        // Drop trailing '}' from metadataBytes, append `"input_audio":{"format":...,"data":"<base64>"}}`
-        body.append(metadataBytes.prefix(metadataBytes.count - 1))
-        body.append(contentsOf: #","input_audio":{"format":"#.utf8)
-        body.append(quotedFormat)
-        body.append(contentsOf: #","data":""#.utf8)
-        body.append(base64Audio)
-        body.append(contentsOf: #""}}"#.utf8)
-
         var request = URLRequest(url: try OpenRouterEndpoint.url("https://openrouter.ai/api/v1/audio/transcriptions"))
         request.httpMethod = "POST"
         request.timeoutInterval = 120
@@ -207,46 +179,20 @@ struct OpenRouterRequestBuilder {
     }
 
     static func decode(_ data: Data, status: Int) throws -> String {
-        try validate(status, data: data)
-        struct UnifiedResponse: Decodable {
-            let text: String?
-            let error: OpenRouterErrorResponse.APIError?
-        }
-        let decoded: UnifiedResponse
-        do { decoded = try jsonDecoder.decode(UnifiedResponse.self, from: data) }
-        catch { throw UtterError.message("OpenRouter returned an unreadable transcript. Try again.") }
-        if let error = decoded.error {
-            let code = error.code
-            if code == 401 { throw UtterError.permanent("OpenRouter rejected the API key. Update it in Settings.") }
-            if code == 402 { throw UtterError.permanent("OpenRouter is out of credits. Add credits to your account.") }
-            if let message = error.message?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty {
-                if code == 403 { throw UtterError.permanent("OpenRouter request failed: \(message)") }
-                throw UtterError.message("OpenRouter request failed: \(message)")
+        let code = Int32(clamping: status)
+        return try UtterCoreBridge.withData(data) { ptr, len in
+            try UtterCoreBridge.callString(initialCapacity: max(512, len)) { outPtr, outLen, outHandle, outStatus in
+                utter_openrouter_decode_transcription(code, ptr, len, outPtr, outLen, outHandle, outStatus)
             }
-            throw UtterError.message("OpenRouter returned an unreadable transcript. Try again.")
         }
-        guard let text = decoded.text else {
-            throw UtterError.message("OpenRouter returned an unreadable transcript. Try again.")
-        }
-        return text
     }
 
     static func validate(_ status: Int, data: Data) throws {
-        switch status {
-        case 200..<300: return
-        case 401: throw UtterError.permanent("OpenRouter rejected the API key. Update it in Settings.")
-        case 402: throw UtterError.permanent("OpenRouter is out of credits. Add credits to your account.")
-        case 403:
-            if let message = (try? jsonDecoder.decode(OpenRouterErrorResponse.self, from: data))?.error.message?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty {
-                throw UtterError.permanent("OpenRouter request failed (HTTP 403): \(message)")
+        let code = Int32(clamping: status)
+        _ = try UtterCoreBridge.withData(data) { ptr, len in
+            try UtterCoreBridge.callBytes(initialCapacity: 256) { outPtr, outLen, outHandle, outStatus in
+                utter_openrouter_validate_transcription_status(code, ptr, len, outPtr, outLen, outHandle, outStatus)
             }
-            throw UtterError.permanent("OpenRouter request failed (HTTP 403). Try again.")
-        case 408, 504: throw UtterError.message("Transcription timed out. Try a shorter recording.")
-        default:
-            if let message = (try? jsonDecoder.decode(OpenRouterErrorResponse.self, from: data))?.error.message?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty {
-                throw UtterError.message("OpenRouter request failed (HTTP \(status)): \(message)")
-            }
-            throw UtterError.message("OpenRouter request failed (HTTP \(status)). Try again.")
         }
     }
 }
@@ -336,11 +282,13 @@ struct OpenRouterRequestBuilder {
             var request = URLRequest(url: try OpenRouterEndpoint.url("https://openrouter.ai/api/v1/models?output_modalities=transcription"))
             request.timeoutInterval = 10
             let (data, response) = try await session.data(for: request)
-            try OpenRouterRequestBuilder.validate((response as? HTTPURLResponse)?.statusCode ?? 0, data: data)
-            struct Response: Decodable { let data: [STTModel] }
-            return try JSONDecoder().decode(Response.self, from: data).data.sorted {
-                $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+            let status = Int32(clamping: (response as? HTTPURLResponse)?.statusCode ?? 0)
+            let encoded = try UtterCoreBridge.withData(data) { ptr, len in
+                try UtterCoreBridge.callBytes(initialCapacity: max(4096, len / 4)) { outPtr, outLen, outHandle, outStatus in
+                    utter_openrouter_decode_stt_models(status, ptr, len, outPtr, outLen, outHandle, outStatus)
+                }
             }
+            return UtterCoreBridge.decodeSttModels(encoded)
         }.value
     }
 }
