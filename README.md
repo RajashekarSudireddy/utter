@@ -2,7 +2,7 @@
 
 Hold a key, speak in any language, and paste polished English text into any Mac app.
 
-Utter is a native macOS 26+ (Apple Silicon) menu-bar hold-to-talk dictation application built with Swift and SwiftUI and zero third-party runtime dependencies.
+Utter is a native macOS 26+ (Apple Silicon) menu-bar hold-to-talk dictation application built with a compiled **Blood (`0.0.28`) static core** and a thin native Swift/SwiftUI macOS shell, with zero third-party runtime dependencies.
 
 ## Features
 
@@ -11,7 +11,7 @@ Utter is a native macOS 26+ (Apple Silicon) menu-bar hold-to-talk dictation appl
 - **Low-latency on-device speech:** prewarmed Apple `SpeechAnalyzer` processes audio live in memory with zero temporary audio files on disk in purely local mode.
 - **AI cleanup:** prewarmed Apple Intelligence or OpenRouter models translate non-English speech to English, remove fillers, fix grammar, and resolve spoken self-corrections.
 - **Per-app tone:** casual messages, formal email, and code-aware editing, with per-app overrides.
-- **Personal dictionary:** preferred vocabulary hints and single-pass Unicode/CJK/code-safe “heard as → write as” replacements.
+- **Personal dictionary:** preferred vocabulary hints and single-pass Unicode/CJK/code-safe “heard as → write as” replacements powered by a compiled Blood Trie.
 - **Instant paste & safe clipboard restore:** zero activation delay when the target app is already focused, with non-blocking clipboard restoration after paste.
 - **History with timings:** search raw and final text and inspect release-to-paste latency.
 - **Private by design:** local transcription and local cleanup make zero cloud calls unless you opt in; no telemetry.
@@ -33,7 +33,11 @@ Utter lives in the menu bar and has no Dock icon when no window is open. See [Up
 
 ## Install from source
 
-Requires **Xcode 26 or later (with the macOS 26 SDK)** and [XcodeGen](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`). Tested on **Xcode 26+ in CI** and **Xcode 27 locally**.
+Requires:
+
+- **Xcode 26 or later** (with the macOS 26 SDK) — tested on **Xcode 26+ in CI** and **Xcode 27 locally**.
+- **[XcodeGen](https://github.com/yonaskolb/XcodeGen)** (`brew install xcodegen`).
+- **[Blood](https://blood-lang.org/) `0.0.28`** (`curl -fsSL https://blood-lang.org/install.sh | sh`, installed in `~/.blood/bin`).
 
 ```sh
 git clone https://github.com/RajashekarSudireddy/utter.git && cd utter && ./install.sh
@@ -43,9 +47,11 @@ Use `./install.sh --no-reset` to replace `/Applications/Utter.app` without reset
 
 ## Development and Verification
 
-Build outside the checkout directory so Desktop/iCloud Finder metadata cannot break `codesign`:
+Verify the Blood core (`blood/`), then build and test the macOS app outside the checkout directory so Desktop/iCloud Finder metadata cannot break `codesign` (`scripts/build-blood-core.sh` caches `libutter_core.a` outside the checkout at `~/Library/Caches/utter-blood/release`):
 
 ```sh
+(cd blood && blood check && blood test --release)
+bash scripts/test-blood-build.sh
 xcodegen
 xcodebuild -project Utter.xcodeproj -scheme Utter -configuration Debug \
   -destination 'platform=macOS,arch=arm64' \
@@ -128,7 +134,7 @@ Free and reasoning models can be slower. Short English space-delimited transcrip
 ## Privacy
 
 - **Audio leaves your Mac only for OpenRouter cloud STT or opt-in cloud STT fallback.** Cloud STT fallback (**Settings → Transcription → Fall back to OpenRouter if on-device speech is unavailable**) is **Off by default**, so saving an OpenRouter key solely for AI cleanup never uploads microphone audio. In purely local on-device mode, audio is processed in memory without writing a temporary WAV file to disk. When on-device speech is ready and detects no words, Utter reports `"No speech was detected"` locally without cloud upload.
-- **Transcript text leaves your Mac only for OpenRouter cleanup or non-English translation with a saved key.** When OpenRouter cleanup is selected—or when a transcript requires English translation and an OpenRouter key is saved—Utter sends the transcript text and bounded preferred-spelling dictionary hints to OpenRouter. Dictating in English with **On-device** or **Off** cleanup (or without a saved OpenRouter key) keeps text processing local. OpenRouter and its routed providers handle submitted data under their own policies; see [OpenRouter's data policy](https://openrouter.ai/docs/guides/privacy/data-collection).
+- **Transcript text leaves your Mac only for OpenRouter cleanup or non-English translation with a saved key.** When OpenRouter cleanup is selected—or when a transcript requires English translation and an OpenRouter key is saved—Utter sends the transcript text and bounded preferred-spelling dictionary hints to OpenRouter. Dictating in English with **On-device** or **Off** cleanup (or without a saved OpenRouter key) keeps text processing local. All OpenRouter network requests use Apple's audited system TLS (`URLSession`). OpenRouter and its routed providers handle submitted data under their own policies; see [OpenRouter's data policy](https://openrouter.ai/docs/guides/privacy/data-collection).
 - **Local data:** `~/Library/Application Support/com.rajashekar.utter/` (`0700` directory permissions, excluded from Time Machine/backups via `isExcludedFromBackup`) contains `openrouter-key` (plaintext with all whitespace and embedded newlines stripped, owner-only `0600` permissions, backup-excluded) and `PersonalData.store` (SwiftData dictionary and text history, plus `-wal`/`-shm` sidecars, owner-only `0600` permissions, backup-excluded). The key is not encrypted or stored in Keychain. Preferences live in macOS UserDefaults.
 - **History:** raw and final text, app details, cleanup status, and timings are saved after successful insertion. Retention defaults to **30 days**; Settings → Keep history offers **Forever**, **30 days**, **7 days**, or **Off**. Clearing history (**Clear All** or **Keep history → Off**) deletes saved records and runs SQLite `PRAGMA wal_checkpoint(TRUNCATE); VACUUM;` synchronously so deleted transcripts do not linger in `PersonalData.store-wal`, while preserving the dictionary. The latest prepared text remains in memory for manual copy.
 - **No telemetry. No audio saved in history. No OpenRouter calls in local mode.** When cloud STT or opt-in cloud fallback is active, capture uses a temporary WAV deleted after success, error, or cancellation (a crash or force-quit can leave `utter-*.wav` files in the system temporary directory). Recording-start OpenRouter pre-warm (`HEAD /api/v1/models`) and model-catalog requests run only when OpenRouter (or cloud STT fallback) is enabled; local mode makes zero OpenRouter network calls. Apple speech asset downloads use Apple's system asset service.
@@ -151,10 +157,11 @@ See [SECURITY.md](SECURITY.md) for the key-storage model and private vulnerabili
 
 ## Repository Structure and Docs
 
-- [`Utter/`](Utter) — macOS application source modules (`App`, `Pipeline`, `Hotkey`, `Audio`, `Transcription`, `Cleanup`, `Dictionary`, `History`, `Insertion`, `Settings`, `UI`).
-- [`UtterTests/`](UtterTests) — Swift Testing unit and performance benchmark suites.
-- [`project.yml`](project.yml) & [`Config.xcconfig`](Config.xcconfig) — XcodeGen manifest and build configuration (generated `Utter.xcodeproj/`, `DerivedData/`, `dist/`, and local `signing.xcconfig` are gitignored).
-- [`install.sh`](install.sh) & [`scripts/`](scripts) — Source installer, DMG packaging, and shell verification scripts.
+- [`blood/`](blood) — Blood `0.0.28` static core workspace (`utter_hotkey`, `utter_dictionary`, `utter_audio`, `utter_cleanup`, `utter_openrouter`, `utter_state`, and `utter_core` C ABI).
+- [`Utter/`](Utter) — Thin native macOS 26 Swift/SwiftUI shell (`Core` FFI bridge, `App`, `Pipeline`, `Hotkey`, `Audio`, `Transcription`, `Cleanup`, `Dictionary`, `History`, `Insertion`, `Settings`, `UI`).
+- [`UtterTests/`](UtterTests) — Swift Testing unit, Swift↔Blood FFI bridge/concurrency, and performance benchmark suites.
+- [`project.yml`](project.yml) & [`Config.xcconfig`](Config.xcconfig) — XcodeGen manifest and build configuration (generated `Utter.xcodeproj/`, `DerivedData/`, `dist/`, `.blood/`, and local `signing.xcconfig` are gitignored).
+- [`install.sh`](install.sh) & [`scripts/`](scripts) — Source installer, Blood staticlib builder/tests, DMG packaging, and shell verification scripts.
 - **Documentation:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (system design & contracts), [AGENTS.md](AGENTS.md) (agent working rules & validation gates), [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), [scripts/README.md](scripts/README.md), and [CHANGELOG.md](CHANGELOG.md).
 
 ## License
@@ -163,4 +170,4 @@ See [SECURITY.md](SECURITY.md) for the key-storage model and private vulnerabili
 
 ## Acknowledgements
 
-Built with Apple's SwiftUI, AVFoundation, Accelerate, Speech, Foundation Models, NaturalLanguage, and SwiftData; [OpenRouter](https://openrouter.ai/) for optional cloud models; and [XcodeGen](https://github.com/yonaskolb/XcodeGen) for project generation.
+Built with [Blood](https://blood-lang.org/) (`0.0.28`) for the static core; Apple's SwiftUI, AVFoundation, Speech, Foundation Models, NaturalLanguage, and SwiftData for the native macOS shell; [OpenRouter](https://openrouter.ai/) for optional cloud models; and [XcodeGen](https://github.com/yonaskolb/XcodeGen) for project generation.
