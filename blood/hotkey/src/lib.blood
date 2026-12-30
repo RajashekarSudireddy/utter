@@ -1,1 +1,191 @@
 namespace utter_hotkey
+
+@derive(Copy, Eq, Show)
+pub enum HotkeyPreset {
+    RightOption,
+    RightCommand,
+    Fn,
+    ControlOption,
+}
+
+pub fn HotkeyPreset.raw_value(p: HotkeyPreset) -> str {
+    match p {
+        .RightOption => "rightOption",
+        .RightCommand => "rightCommand",
+        .Fn => "fn",
+        .ControlOption => "controlOption",
+    }
+}
+
+pub fn HotkeyPreset.from_raw(s: str) -> Option<HotkeyPreset> {
+    if s == "rightOption" {
+        return .Some(.RightOption)
+    }
+    if s == "rightCommand" {
+        return .Some(.RightCommand)
+    }
+    if s == "fn" {
+        return .Some(.Fn)
+    }
+    if s == "controlOption" {
+        return .Some(.ControlOption)
+    }
+    .None
+}
+
+pub fn HotkeyPreset.title(p: HotkeyPreset) -> str {
+    match p {
+        .RightOption => "Right Option",
+        .RightCommand => "Right Command",
+        .Fn => "Fn",
+        .ControlOption => "Control + Option",
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum HotkeyInput {
+    Down,
+    Up,
+    Tick,
+    Escape,
+    Chord,
+}
+
+@derive(Copy, Eq, Show)
+pub enum HotkeyAction {
+    Start,
+    Stop,
+    Cancel,
+}
+
+/// A clock-driven reducer: a single short tap never starts the microphone.
+@derive(Copy, Eq, Show)
+pub struct HotkeyGesture {
+    pub hold_delay: f64 = 0.15,
+    pub double_tap_delay: f64 = 0.35,
+    pub is_recording: bool = false,
+    pub is_locked: bool = false,
+    priv pressed_at: Option<f64> = .None,
+    priv last_tap: Option<f64> = .None,
+    priv consumed_press: bool = false,
+}
+
+pub fn HotkeyGesture.new() -> HotkeyGesture {
+    HotkeyGesture {
+        hold_delay: 0.15,
+        double_tap_delay: 0.35,
+        is_recording: false,
+        is_locked: false,
+        pressed_at: .None,
+        last_tap: .None,
+        consumed_press: false,
+    }
+}
+
+priv fn HotkeyGesture.reset_state(mut g: HotkeyGesture) {
+    g.is_recording = false
+    g.is_locked = false
+    g.pressed_at = .None
+    g.last_tap = .None
+    g.consumed_press = false
+}
+
+pub fn HotkeyGesture.remaining_hold_delay(g: HotkeyGesture, time: f64) -> Option<f64> {
+    if g.consumed_press || g.is_recording {
+        return .None
+    }
+    match g.pressed_at {
+        .Some(pressed_at) => .Some(g.hold_delay - (time - pressed_at)),
+        .None => .None,
+    }
+}
+
+pub fn HotkeyGesture.handle_one(mut g: HotkeyGesture, input: HotkeyInput, time: f64) -> Option<HotkeyAction> {
+    match input {
+        .Escape => {
+            let active = g.is_recording
+            g.reset_state()
+            if active { .Some(.Cancel) } else { .None }
+        },
+        .Chord => {
+            if g.is_locked {
+                return .None
+            }
+            if g.is_recording {
+                g.reset_state()
+                return .Some(.Cancel)
+            }
+            g.pressed_at = .None
+            g.last_tap = .None
+            g.consumed_press = false
+            .None
+        },
+        .Down => {
+            if g.pressed_at is .Some(_) {
+                return .None
+            }
+            g.pressed_at = .Some(time)
+            g.consumed_press = false
+            if g.is_locked {
+                g.is_recording = false
+                g.is_locked = false
+                g.consumed_press = true
+                g.last_tap = .None
+                return .Some(.Stop)
+            }
+            if g.last_tap is .Some(prev_tap) {
+                if time - prev_tap <= g.double_tap_delay {
+                    g.is_locked = true
+                    g.is_recording = true
+                    g.last_tap = .None
+                    return .Some(.Start)
+                }
+            }
+            .None
+        },
+        .Tick => {
+            if !g.consumed_press && !g.is_recording {
+                if g.pressed_at is .Some(pressed_at) {
+                    if time - pressed_at >= g.hold_delay {
+                        g.is_recording = true
+                        g.last_tap = .None
+                        return .Some(.Start)
+                    }
+                }
+            }
+            .None
+        },
+        .Up => {
+            let .Some(pressed_at) = g.pressed_at else {
+                return .None
+            }
+            g.pressed_at = .None
+            if g.consumed_press {
+                g.consumed_press = false
+                return .None
+            }
+            if g.is_locked {
+                return .None
+            }
+            if g.is_recording {
+                g.is_recording = false
+                return .Some(.Stop)
+            }
+            // A stalled timer must not turn a real hold into a double-tap candidate.
+            g.last_tap = if time - pressed_at < g.hold_delay {
+                .Some(time)
+            } else {
+                .None
+            }
+            .None
+        },
+    }
+}
+
+pub fn HotkeyGesture.handle(mut g: HotkeyGesture, input: HotkeyInput, time: f64) -> Vec<HotkeyAction> {
+    let actions: Vec<HotkeyAction> = []
+    if g.handle_one(input, time) is .Some(action) {
+        actions.push(action)
+    }
+    actions
+}

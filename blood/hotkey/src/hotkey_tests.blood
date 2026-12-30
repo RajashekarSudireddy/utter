@@ -1,0 +1,409 @@
+namespace utter_hotkey
+
+fn assert_portable_storable<T: std.Portable + std.Storable>(_value: T) {}
+
+fn approx_eq(a: f64, b: f64, eps: f64) -> bool {
+    let diff = if a >= b { a - b } else { b - a }
+    diff <= eps
+}
+
+// --- Ported from UtterTests/HotkeyGestureTests.swift ---
+
+test "short tap does not record" {
+    let g = HotkeyGesture.new()
+    assert g.handle(.Down, 0.0).is_empty()
+    assert g.handle(.Tick, 0.149).is_empty()
+    assert g.handle(.Up, 0.149).is_empty()
+    assert !g.is_recording
+    assert !g.is_locked
+}
+
+test "hold records until release" {
+    let g = HotkeyGesture.new()
+    let _ = g.handle(.Down, 0.0)
+    assert g.handle(.Tick, 0.151) == [.Start]
+    assert g.is_recording
+    assert !g.is_locked
+    assert g.handle(.Tick, 1.0).is_empty()
+    assert g.handle(.Up, 2.0) == [.Stop]
+    assert !g.is_recording
+    assert !g.is_locked
+}
+
+test "double tap locks and next tap stops" {
+    let g = HotkeyGesture.new()
+    let _ = g.handle(.Down, 0.0)
+    let _ = g.handle(.Up, 0.05)
+    assert g.handle(.Down, 0.2) == [.Start]
+    let _ = g.handle(.Up, 0.25)
+    assert g.is_locked
+    assert g.is_recording
+    assert g.handle(.Tick, 2.0).is_empty()
+    assert g.handle(.Down, 3.0) == [.Stop]
+    assert !g.is_locked
+    assert !g.is_recording
+    assert g.handle(.Tick, 3.2).is_empty()
+    assert g.handle(.Up, 3.3).is_empty()
+    assert !g.is_recording
+    assert !g.is_locked
+}
+
+test "separated taps do not lock" {
+    let g = HotkeyGesture.new()
+    let _ = g.handle(.Down, 0.0)
+    let _ = g.handle(.Up, 0.05)
+    assert g.handle(.Down, 0.5).is_empty()
+    assert g.handle(.Up, 0.55).is_empty()
+    assert !g.is_recording
+    assert !g.is_locked
+}
+
+test "escape resets all gesture state" {
+    let g = HotkeyGesture.new()
+    let _ = g.handle(.Down, 0.0)
+    let _ = g.handle(.Tick, 0.2)
+    assert g.handle(.Escape, 0.3) == [.Cancel]
+    assert !g.is_recording
+    assert !g.is_locked
+    assert g.handle(.Up, 0.4).is_empty()
+    assert g.handle(.Down, 0.5).is_empty()
+}
+
+test "chord aborts armed and held before lock without affecting locked mode" {
+    let armed = HotkeyGesture.new()
+    let _ = armed.handle(.Down, 0.0)
+    assert armed.handle(.Chord, 0.05).is_empty()
+    assert armed.handle(.Tick, 0.3).is_empty()
+    assert armed.handle(.Down, 0.15).is_empty()
+
+    let held = HotkeyGesture.new()
+    let _ = held.handle(.Down, 0.0)
+    assert held.handle(.Tick, 0.2) == [.Start]
+    assert held.handle(.Chord, 0.25) == [.Cancel]
+    assert !held.is_recording
+    assert !held.is_locked
+
+    let locked = HotkeyGesture.new()
+    let _ = locked.handle(.Down, 0.0)
+    let _ = locked.handle(.Up, 0.05)
+    assert locked.handle(.Down, 0.15) == [.Start]
+    let _ = locked.handle(.Up, 0.2)
+    assert locked.is_locked
+    assert locked.handle(.Chord, 0.5).is_empty()
+    assert locked.is_locked
+    assert locked.is_recording
+}
+
+// --- Gesture-level cases from HotkeyMonitorTests ---
+
+test "repeated chorded taps never start or double tap lock" {
+    // Mirrors word navigation (e.g. Right Option + Left Arrow repeated twice).
+    let g = HotkeyGesture.new()
+    assert g.remaining_hold_delay(10.0) == .None
+    assert g.handle(.Down, 10.0).is_empty()
+    assert g.remaining_hold_delay(10.0).is_some()
+    assert g.handle(.Chord, 10.03).is_empty()
+    assert g.remaining_hold_delay(10.03) == .None
+    assert g.handle(.Up, 10.08).is_empty()
+
+    assert g.handle(.Down, 10.20).is_empty()
+    assert g.handle(.Chord, 10.23).is_empty()
+    assert g.handle(.Tick, 10.50).is_empty()
+    assert g.handle(.Up, 10.50).is_empty()
+    assert !g.is_recording
+    assert !g.is_locked
+
+    // Chorded short tap followed by clean short tap within 350ms must not lock.
+    let g2 = HotkeyGesture.new()
+    assert g2.handle(.Down, 1.0).is_empty()
+    assert g2.handle(.Chord, 1.03).is_empty()
+    assert g2.handle(.Up, 1.06).is_empty()
+    assert g2.handle(.Down, 1.16).is_empty()
+    assert g2.handle(.Up, 1.20).is_empty()
+    assert !g2.is_locked
+    assert !g2.is_recording
+}
+
+test "escape while idle armed held and locked" {
+    // Idle escape emits nothing.
+    let idle = HotkeyGesture.new()
+    assert idle.handle(.Escape, 0.0).is_empty()
+    assert !idle.is_recording
+
+    // Armed escape disarms without canceling.
+    let armed = HotkeyGesture.new()
+    assert armed.handle(.Down, 0.0).is_empty()
+    assert armed.remaining_hold_delay(0.05).is_some()
+    assert armed.handle(.Escape, 0.05).is_empty()
+    assert armed.remaining_hold_delay(0.05) == .None
+    assert armed.handle(.Tick, 0.30).is_empty()
+    assert armed.handle(.Up, 0.35).is_empty()
+    assert !armed.is_recording
+
+    // Escape after short tap clears last_tap so next quick tap does not lock.
+    let after_tap = HotkeyGesture.new()
+    assert after_tap.handle(.Down, 0.0).is_empty()
+    assert after_tap.handle(.Up, 0.05).is_empty()
+    assert after_tap.handle(.Escape, 0.10).is_empty()
+    assert after_tap.handle(.Down, 0.20).is_empty()
+    assert !after_tap.is_locked
+    assert !after_tap.is_recording
+
+    // Escape while locked cancels and unlocks.
+    let locked = HotkeyGesture.new()
+    let _ = locked.handle(.Down, 0.0)
+    let _ = locked.handle(.Up, 0.05)
+    assert locked.handle(.Down, 0.20) == [.Start]
+    let _ = locked.handle(.Up, 0.25)
+    assert locked.is_locked
+    assert locked.handle(.Escape, 1.0) == [.Cancel]
+    assert !locked.is_locked
+    assert !locked.is_recording
+    assert locked.handle(.Down, 1.1).is_empty()
+}
+
+// --- HotkeyPreset tests ---
+
+test "hotkey preset raw_value from_raw and title" {
+    assert HotkeyPreset.RightOption.raw_value() == "rightOption"
+    assert HotkeyPreset.RightCommand.raw_value() == "rightCommand"
+    assert HotkeyPreset.Fn.raw_value() == "fn"
+    assert HotkeyPreset.ControlOption.raw_value() == "controlOption"
+
+    assert HotkeyPreset.RightOption.title() == "Right Option"
+    assert HotkeyPreset.RightCommand.title() == "Right Command"
+    assert HotkeyPreset.Fn.title() == "Fn"
+    assert HotkeyPreset.ControlOption.title() == "Control + Option"
+
+    assert HotkeyPreset.from_raw("rightOption") == .Some(.RightOption)
+    assert HotkeyPreset.from_raw("rightCommand") == .Some(.RightCommand)
+    assert HotkeyPreset.from_raw("fn") == .Some(.Fn)
+    assert HotkeyPreset.from_raw("controlOption") == .Some(.ControlOption)
+
+    assert HotkeyPreset.from_raw("") == .None
+    assert HotkeyPreset.from_raw("RightOption") == .None
+    assert HotkeyPreset.from_raw("leftOption") == .None
+    assert HotkeyPreset.from_raw("fn ") == .None
+}
+
+// --- Exact boundaries and edge cases ---
+
+test "exact hold delay boundary and remaining hold delay" {
+    let g = HotkeyGesture.new()
+    assert g.hold_delay == 0.15
+    assert g.double_tap_delay == 0.35
+    assert g.remaining_hold_delay(0.0) == .None
+
+    assert g.handle_one(.Down, 0.0) == .None
+
+    let .Some(r0) = g.remaining_hold_delay(0.0) else {
+        assert false
+        return
+    }
+    assert approx_eq(r0, 0.15, 1e-12)
+
+    let .Some(r1) = g.remaining_hold_delay(0.05) else {
+        assert false
+        return
+    }
+    assert approx_eq(r1, 0.10, 1e-12)
+
+    let .Some(r2) = g.remaining_hold_delay(0.15) else {
+        assert false
+        return
+    }
+    assert approx_eq(r2, 0.0, 1e-12)
+
+    let .Some(r3) = g.remaining_hold_delay(0.20) else {
+        assert false
+        return
+    }
+    assert approx_eq(r3, -0.05, 1e-12)
+
+    // Exact >= 0.15s boundary starts recording and clears remaining hold delay.
+    assert g.handle_one(.Tick, 0.15) == .Some(.Start)
+    assert g.is_recording
+    assert g.remaining_hold_delay(0.15) == .None
+    assert g.handle_one(.Up, 0.50) == .Some(.Stop)
+    assert !g.is_recording
+    assert g.remaining_hold_delay(0.50) == .None
+}
+
+test "exact double tap delay boundary" {
+    // 0.35 - 0.0 == 0.35 <= 0.35 locks.
+    let at_boundary = HotkeyGesture.new()
+    assert at_boundary.handle_one(.Down, 0.0) == .None
+    assert at_boundary.handle_one(.Up, 0.0) == .None
+    assert at_boundary.handle_one(.Down, 0.35) == .Some(.Start)
+    assert at_boundary.is_locked
+    assert at_boundary.is_recording
+    assert at_boundary.remaining_hold_delay(0.35) == .None
+
+    // Just past 0.35s does not lock.
+    let past_boundary = HotkeyGesture.new()
+    assert past_boundary.handle_one(.Down, 0.0) == .None
+    assert past_boundary.handle_one(.Up, 0.0) == .None
+    assert past_boundary.handle_one(.Down, 0.350001) == .None
+    assert !past_boundary.is_locked
+    assert !past_boundary.is_recording
+}
+
+test "stalled timer hold without tick does not become double tap candidate" {
+    // Hold > 0.15s released without tick must not record last_tap.
+    let g = HotkeyGesture.new()
+    assert g.handle_one(.Down, 0.0) == .None
+    assert g.handle_one(.Up, 0.25) == .None
+    assert !g.is_recording
+    assert !g.is_locked
+    assert g.handle_one(.Down, 0.30) == .None
+    assert !g.is_locked
+    assert !g.is_recording
+
+    // Hold == 0.15s released without tick also must not record last_tap (< hold_delay is strict).
+    let exact = HotkeyGesture.new()
+    assert exact.handle_one(.Down, 0.0) == .None
+    assert exact.handle_one(.Up, 0.15) == .None
+    assert exact.handle_one(.Down, 0.20) == .None
+    assert !exact.is_locked
+    assert !exact.is_recording
+
+    // Stalled hold also clears any previous last_tap.
+    let prior = HotkeyGesture.new()
+    assert prior.handle_one(.Down, 0.0) == .None
+    assert prior.handle_one(.Up, 0.05) == .None
+    // Second press starts after double_tap_delay (0.50 - 0.05 = 0.45 > 0.35), held 0.20s without tick.
+    assert prior.handle_one(.Down, 0.50) == .None
+    assert prior.handle_one(.Up, 0.70) == .None
+    // Third press at 0.75 must NOT lock.
+    assert prior.handle_one(.Down, 0.75) == .None
+    assert !prior.is_locked
+}
+
+test "duplicate down and stray up or tick are ignored" {
+    let g = HotkeyGesture.new()
+    assert g.handle_one(.Up, 0.0) == .None
+    assert g.handle_one(.Tick, 0.0) == .None
+
+    // Duplicate down does not overwrite pressed_at (1.16 - 1.0 >= 0.15, whereas 1.16 - 1.10 < 0.15).
+    assert g.handle_one(.Down, 1.0) == .None
+    assert g.handle_one(.Down, 1.10) == .None
+    assert g.handle_one(.Tick, 1.16) == .Some(.Start)
+    assert g.is_recording
+
+    // Duplicate down while recording does nothing.
+    assert g.handle_one(.Down, 1.20) == .None
+    assert g.is_recording
+    assert g.handle_one(.Up, 1.30) == .Some(.Stop)
+    assert g.handle_one(.Up, 1.35) == .None
+}
+
+test "stop press after lock does not retrigger hold or double tap" {
+    let g = HotkeyGesture.new()
+    let _ = g.handle_one(.Down, 0.0)
+    let _ = g.handle_one(.Up, 0.05)
+    assert g.handle_one(.Down, 0.20) == .Some(.Start)
+    assert g.handle_one(.Up, 0.25) == .None
+    assert g.is_locked
+
+    // Next press stops lock and marks press consumed.
+    assert g.handle_one(.Down, 1.0) == .Some(.Stop)
+    assert !g.is_locked
+    assert !g.is_recording
+    assert g.remaining_hold_delay(1.0) == .None
+    assert g.handle_one(.Tick, 1.5) == .None
+    assert g.handle_one(.Up, 1.6) == .None
+
+    // Immediate tap right after releasing stop press must NOT re-lock.
+    assert g.handle_one(.Down, 1.65) == .None
+    assert !g.is_locked
+    assert !g.is_recording
+    // Holding this fresh press starts normally.
+    assert g.handle_one(.Tick, 1.81) == .Some(.Start)
+    assert g.is_recording
+    assert !g.is_locked
+    assert g.handle_one(.Up, 2.0) == .Some(.Stop)
+}
+
+test "locked mode ignores duplicate down tick chord and long release of second tap" {
+    let g = HotkeyGesture.new()
+    assert g.handle_one(.Down, 0.0) == .None
+    assert g.handle_one(.Up, 0.05) == .None
+    assert g.handle_one(.Down, 0.20) == .Some(.Start)
+    assert g.is_locked
+    assert g.is_recording
+
+    // While second tap is still held: duplicate down, tick, and chord do nothing.
+    assert g.handle_one(.Down, 0.22) == .None
+    assert g.handle_one(.Tick, 0.40) == .None
+    assert g.handle_one(.Chord, 0.45) == .None
+    assert g.is_locked
+    assert g.is_recording
+
+    // Releasing the second tap even after > 0.15s keeps locked mode active.
+    assert g.handle_one(.Up, 0.50) == .None
+    assert g.is_locked
+    assert g.is_recording
+}
+
+test "chord during consumed stop press resets state cleanly" {
+    let g = HotkeyGesture.new()
+    let _ = g.handle_one(.Down, 0.0)
+    let _ = g.handle_one(.Up, 0.05)
+    assert g.handle_one(.Down, 0.20) == .Some(.Start)
+    let _ = g.handle_one(.Up, 0.25)
+    assert g.handle_one(.Down, 1.0) == .Some(.Stop)
+    assert g.remaining_hold_delay(1.0) == .None
+
+    // Chord while holding the stop-press clears consumed_press and pressed_at.
+    assert g.handle_one(.Chord, 1.05) == .None
+    assert g == HotkeyGesture.new()
+    assert g.handle_one(.Up, 1.10) == .None
+    assert g.handle_one(.Down, 1.15) == .None
+    assert g.remaining_hold_delay(1.15).is_some()
+}
+
+test "copy eq show and handle equivalence" {
+    let g1 = HotkeyGesture.new()
+    let g2 = g1
+    assert g1 == g2
+
+    assert g1.handle(.Down, 0.0).is_empty()
+    assert g2.handle_one(.Down, 0.0) == .None
+    assert g1 == g2
+
+    assert g1.handle(.Tick, 0.2) == [.Start]
+    assert g2.handle_one(.Tick, 0.2) == .Some(.Start)
+    assert g1 == g2
+    assert g1 != HotkeyGesture.new()
+
+    assert g1.handle(.Escape, 0.3) == [.Cancel]
+    assert g2.handle_one(.Escape, 0.3) == .Some(.Cancel)
+    assert g1 == HotkeyGesture.new()
+    assert g2 == HotkeyGesture.new()
+
+    let preset_s = "${HotkeyPreset.RightOption}"
+    let input_s = "${HotkeyInput.Chord}"
+    let action_s = "${HotkeyAction.Cancel}"
+    let gesture_s = "${g1}"
+    assert !preset_s.is_empty()
+    assert !input_s.is_empty()
+    assert !action_s.is_empty()
+    assert !gesture_s.is_empty()
+}
+
+test "chord clears pending tap even when key is up" {
+    let g = HotkeyGesture.new()
+    assert g.handle_one(.Down, 0.0) == .None
+    assert g.handle_one(.Up, 0.05) == .None
+    assert g.handle_one(.Chord, 0.10) == .None
+    assert g.handle_one(.Down, 0.20) == .None
+    assert !g.is_locked
+    assert !g.is_recording
+}
+
+test "types satisfy portable and storable bounds" {
+    assert_portable_storable(HotkeyPreset.RightOption)
+    assert_portable_storable(HotkeyInput.Down)
+    assert_portable_storable(HotkeyAction.Start)
+    assert_portable_storable(HotkeyGesture.new())
+}
