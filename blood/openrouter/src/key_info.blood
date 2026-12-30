@@ -1,0 +1,48 @@
+namespace utter_openrouter
+
+@derive(Copy, Eq, Show)
+pub struct KeyInfo {
+    pub usage: f64,
+    pub limit_remaining: Option<f64>,
+}
+
+pub fn decode_key_info(status: i32, data: [u8]) -> Result<KeyInfo, OpenRouterError> {
+    if validate_transcription_status(status, data) is .Err(e) {
+        return .Err(e)
+    }
+    let unreadable: OpenRouterError = OpenRouterError {
+        kind: .Message,
+        message: "OpenRouter returned unreadable key information. Try again.",
+    }
+    let doc_opt: Option<std.json.Doc> = try {
+        .Some(std.json.Doc.parse_bytes(data)?)
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+    let .Some(doc) = doc_opt else { return .Err(unreadable) }
+    let root: std.json.DocNode = doc.root()
+    if !root.is_object() {
+        return .Err(unreadable)
+    }
+    let .Some(data_node) = root.get("data") else { return .Err(unreadable) }
+    if !data_node.is_object() {
+        return .Err(unreadable)
+    }
+    let .Some(usage_node) = data_node.get("usage") else { return .Err(unreadable) }
+    let .Some(usage) = usage_node.as_f64() else { return .Err(unreadable) }
+
+    let limit_remaining: Option<f64> = match data_node.get("limit_remaining") {
+        .None => .None,
+        .Some(rem_node) => {
+            if rem_node.is_null() {
+                .None
+            } else if rem_node.as_f64() is .Some(v) {
+                .Some(v)
+            } else {
+                return .Err(unreadable)
+            }
+        }
+    }
+
+    .Ok(KeyInfo { usage, limit_remaining })
+}
