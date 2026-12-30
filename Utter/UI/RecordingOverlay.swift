@@ -200,11 +200,7 @@ private struct RecordingWaveformStage: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var engine = WaveformEngine()
 
-    private static let beaconOuter = Color(red: 1.0, green: 0.27, blue: 0.34)
-    private static let beaconCore = Color(red: 0.92, green: 0.11, blue: 0.23)
-    private static let barEdge = Color(red: 1.0, green: 0.28, blue: 0.36)
-    private static let barMid = Color(red: 1.0, green: 0.45, blue: 0.38)
-    private static let barPeak = Color(red: 1.0, green: 0.80, blue: 0.74)
+    private static let accent = Color(red: 0.94, green: 0.24, blue: 0.26)
 
     var body: some View {
         TimelineView(.animation(paused: reduceMotion)) { timeline in
@@ -230,41 +226,23 @@ private struct RecordingWaveformStage: View {
         return ZStack {
             if !reduceMotion {
                 Circle()
-                    .stroke(Self.beaconOuter.opacity((1.0 - pulsePhase) * (0.30 + energy * 0.45)), lineWidth: 1.5)
+                    .stroke(Self.accent.opacity((1.0 - pulsePhase) * (0.28 + energy * 0.42)), lineWidth: 1.5)
                     .frame(width: 24, height: 24)
                     .scaleEffect(0.95 + pulsePhase * (0.58 + energy * 0.25))
                 Circle()
-                    .stroke(Self.beaconOuter.opacity((1.0 - secondaryPhase) * (0.22 + energy * 0.32)), lineWidth: 1.0)
+                    .stroke(Self.accent.opacity((1.0 - secondaryPhase) * (0.20 + energy * 0.30)), lineWidth: 1.0)
                     .frame(width: 24, height: 24)
                     .scaleEffect(0.95 + secondaryPhase * (0.58 + energy * 0.25))
             }
 
             Circle()
-                .fill(Self.beaconOuter.opacity(0.22 + energy * 0.28))
+                .fill(Self.accent.opacity(0.18 + energy * 0.22))
                 .frame(width: 28, height: 28)
-                .scaleEffect(1.0 + energy * 0.16)
+                .scaleEffect(1.0 + energy * 0.14)
 
             Circle()
-                .fill(
-                    LinearGradient(
-                        colors: [Self.beaconOuter, Self.beaconCore],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
+                .fill(Self.accent)
                 .frame(width: 24, height: 24)
-                .overlay(
-                    Circle()
-                        .strokeBorder(
-                            LinearGradient(
-                                colors: [.white.opacity(0.45), .white.opacity(0.05)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            ),
-                            lineWidth: 0.75
-                        )
-                )
-                .shadow(color: Self.beaconCore.opacity(0.45 + energy * 0.30), radius: 6, y: 1)
 
             Image(systemName: locked ? "lock.fill" : "mic.fill")
                 .font(.system(size: locked ? 10 : 11, weight: .semibold))
@@ -283,30 +261,6 @@ private struct RecordingWaveformStage: View {
             let midY = size.height * 0.5
             let maxBarHeight = size.height - 4.0
             let minBarHeight: CGFloat = 3.5
-            let energy = engine.smoothedLevel
-
-            // Soft horizontal ambient bloom behind the active center of the wave.
-            if energy > 0.03 {
-                let glowRect = CGRect(
-                    x: size.width * 0.12,
-                    y: midY - maxBarHeight * (0.28 + energy * 0.22),
-                    width: size.width * 0.76,
-                    height: maxBarHeight * (0.56 + energy * 0.44)
-                )
-                let glowPath = Path(ellipseIn: glowRect)
-                context.fill(
-                    glowPath,
-                    with: .radialGradient(
-                        Gradient(colors: [
-                            Self.beaconOuter.opacity(0.16 + energy * 0.18),
-                            Self.beaconOuter.opacity(0.0)
-                        ]),
-                        center: CGPoint(x: size.width * 0.5, y: midY),
-                        startRadius: 2,
-                        endRadius: size.width * 0.45
-                    )
-                )
-            }
 
             for i in 0..<count {
                 let amplitude = engine.bars[i]
@@ -320,51 +274,25 @@ private struct RecordingWaveformStage: View {
                 let edgeFade = 0.52 + 0.48 * (1.0 - dist * 0.65)
                 let barOpacity = min(1.0, edgeFade * (0.62 + amplitude * 0.52))
 
-                // Subtle soft glow halo behind taller active bars.
-                if amplitude > 0.34 {
-                    let haloRect = rect.insetBy(dx: -1.6, dy: -1.5)
-                    let haloPath = Path(roundedRect: haloRect, cornerRadius: corner + 1.5)
-                    context.fill(
-                        haloPath,
-                        with: .color(Self.barEdge.opacity((amplitude - 0.34) * 0.32))
-                    )
-                }
-
                 let barPath = Path(roundedRect: rect, cornerRadius: corner)
-                let topColor = amplitude > 0.62 ? Self.barPeak : Self.barMid
-                context.fill(
-                    barPath,
-                    with: .linearGradient(
-                        Gradient(colors: [
-                            topColor.opacity(barOpacity),
-                            Self.barEdge.opacity(barOpacity),
-                            topColor.opacity(barOpacity * 0.92)
-                        ]),
-                        startPoint: CGPoint(x: x, y: y),
-                        endPoint: CGPoint(x: x, y: y + barHeight)
-                    )
-                )
+                context.fill(barPath, with: .color(Self.accent.opacity(barOpacity)))
             }
         }
         .frame(width: 146, height: 32)
     }
 }
 
-/// Shimmering traveling wave for transcribing, AI cleanup, and insertion stages.
+/// Traveling solid-color wave for transcribing, AI cleanup, and insertion stages.
 private struct ProcessingWaveStage: View {
     let state: DictationPipeline.State
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var accentColors: [Color] {
+    private var accentColor: Color {
         switch state {
-        case .transcribing:
-            [Color(red: 0.22, green: 0.74, blue: 0.97), Color(red: 0.38, green: 0.55, blue: 0.99)]
-        case .cleaning:
-            [Color(red: 0.66, green: 0.54, blue: 0.98), Color(red: 0.95, green: 0.45, blue: 0.72)]
-        case .inserting:
-            [Color(red: 0.20, green: 0.83, blue: 0.60), Color(red: 0.06, green: 0.72, blue: 0.51)]
-        default:
-            [.accentColor, .accentColor.opacity(0.7)]
+        case .transcribing: Color.blue
+        case .cleaning: Color.indigo
+        case .inserting: Color.green
+        default: .accentColor
         }
     }
 
@@ -380,32 +308,16 @@ private struct ProcessingWaveStage: View {
     var body: some View {
         TimelineView(.animation(paused: reduceMotion)) { timeline in
             let time = timeline.date.timeIntervalSinceReferenceDate
-            let colors = accentColors
+            let color = accentColor
             HStack(spacing: 11) {
                 ZStack {
                     Circle()
-                        .fill(
-                            LinearGradient(
-                                colors: [colors[0].opacity(0.24), colors[1].opacity(0.14)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
+                        .fill(color.opacity(0.14))
                         .frame(width: 26, height: 26)
-                        .overlay(
-                            Circle()
-                                .strokeBorder(colors[0].opacity(0.45), lineWidth: 0.75)
-                        )
 
                     Image(systemName: symbolName)
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(
-                            LinearGradient(
-                                colors: colors,
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
+                        .foregroundStyle(color)
                 }
 
                 Canvas { context, size in
@@ -426,15 +338,8 @@ private struct ProcessingWaveStage: View {
                         let y = midY - h * 0.5
                         let rect = CGRect(x: x, y: y, width: barWidth, height: h)
                         let path = Path(roundedRect: rect, cornerRadius: barWidth * 0.5)
-                        let opacity = 0.38 + amp * 0.62
-                        context.fill(
-                            path,
-                            with: .linearGradient(
-                                Gradient(colors: [colors[0].opacity(opacity), colors[1].opacity(opacity)]),
-                                startPoint: CGPoint(x: x, y: y),
-                                endPoint: CGPoint(x: x, y: y + h)
-                            )
-                        )
+                        let opacity = 0.35 + amp * 0.65
+                        context.fill(path, with: .color(color.opacity(opacity)))
                     }
                 }
                 .frame(width: 56, height: 20)
@@ -462,18 +367,6 @@ private struct KeycapHint: View {
 private struct OverlayView: View {
     let model: OverlayModel
     @Environment(\.colorScheme) private var colorScheme
-
-    private var accentColor: Color {
-        if model.notice != nil { return .secondary }
-        switch model.state {
-        case .recording: return Color(red: 1.0, green: 0.27, blue: 0.34)
-        case .transcribing: return Color(red: 0.22, green: 0.74, blue: 0.97)
-        case .cleaning: return Color(red: 0.66, green: 0.54, blue: 0.98)
-        case .inserting: return Color(red: 0.20, green: 0.83, blue: 0.60)
-        case .error: return .orange
-        case .idle: return .clear
-        }
-    }
 
     private var shape: RoundedRectangle {
         RoundedRectangle(cornerRadius: 26, style: .continuous)
@@ -545,37 +438,14 @@ private struct OverlayView: View {
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 11)
-        .background {
-            ZStack {
-                shape.fill(.regularMaterial)
-                shape.fill(
-                    LinearGradient(
-                        colors: [
-                            accentColor.opacity(colorScheme == .dark ? 0.10 : 0.06),
-                            Color.clear
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-            }
-        }
+        .background(.regularMaterial, in: shape)
         .overlay {
             shape.strokeBorder(
-                LinearGradient(
-                    colors: [
-                        Color.white.opacity(colorScheme == .dark ? 0.24 : 0.65),
-                        accentColor.opacity(0.28),
-                        Color.white.opacity(colorScheme == .dark ? 0.06 : 0.18)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                ),
+                Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.10),
                 lineWidth: 1
             )
         }
-        .shadow(color: .black.opacity(colorScheme == .dark ? 0.42 : 0.16), radius: 18, y: 8)
-        .shadow(color: accentColor.opacity(colorScheme == .dark ? 0.18 : 0.10), radius: 12, y: 2)
+        .shadow(color: .black.opacity(colorScheme == .dark ? 0.38 : 0.14), radius: 16, y: 6)
         .animation(.spring(response: 0.30, dampingFraction: 0.84), value: model.state)
         .animation(.spring(response: 0.26, dampingFraction: 0.85), value: model.locked)
         .padding(24)
