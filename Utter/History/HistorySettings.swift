@@ -12,12 +12,21 @@ enum HistoryRetention: String, CaseIterable, Identifiable, Sendable {
         case .off: "Off"
         }
     }
-    func cutoff(now: Date) -> Date? {
+    private var coreCode: UInt8 {
         switch self {
-        case .forever, .off: nil
-        case .thirtyDays: now.addingTimeInterval(-30 * 24 * 60 * 60)
-        case .sevenDays: now.addingTimeInterval(-7 * 24 * 60 * 60)
+        case .forever: 0
+        case .thirtyDays: 1
+        case .sevenDays: 2
+        case .off: 3
         }
+    }
+    func cutoff(now: Date) -> Date? {
+        UtterCoreBridge.ensureThread()
+        var cutoffEpoch: Double = 0
+        guard utter_state_retention_cutoff(coreCode, now.timeIntervalSince1970, &cutoffEpoch) else {
+            return nil
+        }
+        return Date(timeIntervalSince1970: cutoffEpoch)
     }
 }
 

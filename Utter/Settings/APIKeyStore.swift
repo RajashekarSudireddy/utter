@@ -154,6 +154,10 @@ struct FileAPIKeyStorage: APIKeyStorage, Sendable {
     }
 
     nonisolated static func normalize(_ key: String) -> String {
-        key.components(separatedBy: .whitespacesAndNewlines).joined()
+        UtterCoreBridge.withUTF8(key) { ptr, len in
+            UtterCoreBridge.callStringOrFallback(fallback: "", initialCapacity: max(len, 128)) { out, outLen, outHandle, outStatus in
+                utter_state_normalize_api_key(ptr, len, out, outLen, outHandle, outStatus)
+            }
+        }
     }
 }

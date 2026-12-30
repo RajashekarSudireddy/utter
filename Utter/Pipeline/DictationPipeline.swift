@@ -26,7 +26,9 @@ struct DictationLatency: Equatable, Sendable {
     let cleanup: Double
     let total: Double
     var label: String {
-        String(format: "STT %.1f s · Cleanup %.1f s · Total %.1f s", stt, cleanup, total)
+        UtterCoreBridge.callStringOrFallback(fallback: "", initialCapacity: 128) { out, outLen, outHandle, outStatus in
+            utter_state_format_latency(stt, cleanup, total, out, outLen, outHandle, outStatus)
+        }
     }
 }
 
@@ -84,15 +86,16 @@ private final class SharedLanguageRecognizer: @unchecked Sendable {
     private let now: () -> TimeInterval
     private let cleanupEnabled: () -> Bool
     private let tonePreset: (DictationContext) -> TonePreset
+    private enum CorePhase {
+        static let idle: UInt8 = 0
+        static let error: UInt8 = 5
+    }
     private static let latencyLogger = Logger(subsystem: "com.rajashekar.utter", category: "latency")
     private static let cleanupLogger = Logger(subsystem: "com.rajashekar.utter", category: "cleanup")
-    private nonisolated static let fillerWords: Set<String> = ["um", "uh", "erm", "er", "ah", "hmm"]
+    private let handle: UInt64
     private var context: DictationContext?
-    private var work: [UUID: Task<Void, Never>] = [:]
+    private var work: [UInt64: Task<Void, Never>] = [:]
     private var limit: Task<Void, Never>?
-    private var generation = UUID()
-    private var committedGeneration: UUID?
-    private var isShuttingDown = false
 
     init(recorder: AudioRecording, transcription: TranscriptionEngine, cleanup: CleanupEngine,
          inserter: TextInserting, maxDuration: Duration = .seconds(600),
@@ -106,10 +109,20 @@ private final class SharedLanguageRecognizer: @unchecked Sendable {
         self.inserter = inserter; self.maxDuration = maxDuration
         self.removeFile = removeFile; self.frontmostApp = frontmostApp; self.postprocess = postprocess
         self.now = now; self.cleanupEnabled = cleanupEnabled; self.tonePreset = tonePreset
+        UtterCoreBridge.ensureThread()
+        self.handle = utter_state_pipeline_new()
+    }
+
+    deinit {
+        if handle != 0 {
+            UtterCoreBridge.ensureThread()
+            _ = utter_state_pipeline_free(handle)
+        }
     }
 
     var canStart: Bool {
-        !isShuttingDown && (state == .idle || isError)
+        UtterCoreBridge.ensureThread()
+        return utter_state_pipeline_can_start(handle)
     }
 
     var activeTargetBundleID: String? {
@@ -117,77 +130,60 @@ private final class SharedLanguageRecognizer: @unchecked Sendable {
     }
 
     var hasCancelableWork: Bool {
-        switch state {
-        case .recording, .transcribing, .cleaning:
-            return true
-        case .inserting:
-            return committedGeneration != generation
-        case .idle, .error:
-            return false
-        }
+        UtterCoreBridge.ensureThread()
+        return utter_state_pipeline_has_cancelable_work(handle)
     }
 
     nonisolated static func containsNonLatinScript(_ raw: String) -> Bool {
-        // Pure-ASCII fast path avoids UnicodeScalar decoding on typical English text.
-        if !raw.utf8.contains(where: { $0 >= 0x80 }) { return false }
-        return raw.unicodeScalars.contains { scalar in
-            if scalar.isASCII { return false }
-            guard scalar.properties.isAlphabetic
-                || scalar.properties.generalCategory == .nonspacingMark
-                || scalar.properties.generalCategory == .spacingMark else {
-                return false
-            }
-            // Latin-1 Supplement, Latin Extended-A/B, and Latin Extended Additional.
-            if (0x00C0...0x024F).contains(scalar.value) || (0x1E00...0x1EFF).contains(scalar.value) {
-                return false
-            }
-            return true
+        UtterCoreBridge.ensureThread()
+        return UtterCoreBridge.withUTF8(raw) { ptr, len in
+            utter_cleanup_contains_non_latin(ptr, len)
         }
     }
 
     nonisolated static func requiresEnglishTranslation(_ raw: String) -> Bool {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
-        // Single pass for any non-ASCII alphabetic or combining-mark scalar (covers both non-Latin scripts and accented Latin).
-        if trimmed.utf8.contains(where: { $0 >= 0x80 }) {
-            let hasNonASCIIWordScalar = trimmed.unicodeScalars.contains { scalar in
-                guard !scalar.isASCII else { return false }
-                if scalar.properties.isAlphabetic { return true }
-                let category = scalar.properties.generalCategory
-                return category == .nonspacingMark || category == .spacingMark
-            }
-            if hasNonASCIIWordScalar { return true }
+        enum ProbeResult {
+            case nonASCIIWord
+            case none
+            case probe(String)
         }
-        var filteredWords: [String] = []
-        filteredWords.reserveCapacity(16)
-        for token in trimmed.split(whereSeparator: \.isWhitespace) {
-            let word = token.trimmingCharacters(in: .punctuationCharacters).lowercased()
-            if !word.isEmpty && !fillerWords.contains(word) {
-                filteredWords.append(word)
-                if filteredWords.count >= 40 { break }
+        let result: ProbeResult = UtterCoreBridge.withUTF8(raw) { ptr, len in
+            UtterCoreBridge.ensureThread()
+            if utter_cleanup_has_non_ascii_word_scalar(ptr, len) {
+                return .nonASCIIWord
             }
+            let extracted = try? UtterCoreBridge.callOptionalString(initialCapacity: min(max(len, 128), 1024)) { out, outLen, outHandle, outStatus in
+                utter_cleanup_extract_language_probe(ptr, len, out, outLen, outHandle, outStatus)
+            }
+            guard let extracted else {
+                return .none
+            }
+            return .probe(extracted)
         }
-        guard filteredWords.count >= 2 else { return false }
-        let hypotheses = SharedLanguageRecognizer.shared.hypotheses(for: filteredWords.joined(separator: " "))
-        if let (lang, score) = hypotheses.max(by: { $0.value < $1.value }),
-           lang != .english,
-           lang != .undetermined,
-           score >= 0.30,
-           (hypotheses[.english] ?? 0) < 0.22 {
+        switch result {
+        case .nonASCIIWord:
             return true
+        case .none:
+            return false
+        case .probe(let text):
+            let hypotheses = SharedLanguageRecognizer.shared.hypotheses(for: text)
+            if let (lang, score) = hypotheses.max(by: { $0.value < $1.value }),
+               lang != .english,
+               lang != .undetermined,
+               score >= 0.30,
+               (hypotheses[.english] ?? 0) < 0.22 {
+                return true
+            }
+            return false
         }
-        return false
     }
 
     static func shouldSkipAsShortTranscript(_ raw: String, tone: TonePreset, needsTranslation: Bool? = nil) -> Bool {
-        if tone == .code { return false }
-        if needsTranslation ?? requiresEnglishTranslation(raw) { return false }
-        var wordCount = 0
-        for _ in raw.split(whereSeparator: \.isWhitespace) {
-            wordCount += 1
-            if wordCount > 3 { return false }
+        let resolvedNeedsTranslation = needsTranslation ?? (tone == .code ? false : requiresEnglishTranslation(raw))
+        UtterCoreBridge.ensureThread()
+        return UtterCoreBridge.withUTF8(raw) { ptr, len in
+            utter_cleanup_should_skip_short(ptr, len, UtterCoreBridge.toneCode(tone), resolvedNeedsTranslation)
         }
-        return true
     }
 
     func start(hints: [String] = []) {
@@ -197,7 +193,13 @@ private final class SharedLanguageRecognizer: @unchecked Sendable {
         do {
             recorder.onBuffer = transcription.beginRecording(hints: hints)
             try recorder.start()
-            generation = UUID(); committedGeneration = nil; context = app; state = .recording
+            UtterCoreBridge.ensureThread()
+            let token = utter_state_pipeline_start_recording(handle)
+            guard token != 0 else {
+                recorder.cancel(); recorder.onBuffer = nil; transcription.cancelRecording()
+                return
+            }
+            context = app; state = .recording
             transcription.prewarm()
             if cleanupEnabled() { cleanup.prewarm(context: app) }
             limit = Task { [weak self, maxDuration] in
@@ -219,8 +221,10 @@ private final class SharedLanguageRecognizer: @unchecked Sendable {
         let url: URL
         do { url = try recorder.stop(); recorder.onBuffer = nil }
         catch { recorder.onBuffer = nil; transcription.cancelRecording(); fail(error.localizedDescription); return }
+        UtterCoreBridge.ensureThread()
+        let token = utter_state_pipeline_generation(handle)
+        guard utter_state_pipeline_begin_transcribing(handle, token) else { return }
         state = .transcribing
-        let token = generation
         let removeFile = self.removeFile
         work[token] = Task { [weak self] in
             defer {
@@ -253,6 +257,8 @@ private final class SharedLanguageRecognizer: @unchecked Sendable {
                     cleaned = postprocess(raw)
                     if cleaned.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { cleaned = raw }
                 } else {
+                    UtterCoreBridge.ensureThread()
+                    guard utter_state_pipeline_begin_cleaning(handle, token) else { return }
                     state = .cleaning
                     let cleanupStartedAt = now()
                     do {
@@ -289,16 +295,25 @@ private final class SharedLanguageRecognizer: @unchecked Sendable {
                     cleanupDuration = cleanupStatus == .disabled ? 0 : (now() - cleanupStartedAt)
                 }
                 guard isCurrent(token) else { return }
+                UtterCoreBridge.ensureThread()
+                let enteredInserting = UtterCoreBridge.withUTF8(cleaned) { ptr, len in
+                    utter_state_pipeline_begin_inserting(self.handle, token, ptr, len)
+                }
+                guard enteredInserting else { return }
                 lastTranscript = cleaned
                 state = .inserting
                 var pastedAt: TimeInterval?
                 try await inserter.insert(cleaned, into: context, onPaste: {
-                    self.committedGeneration = token
+                    UtterCoreBridge.ensureThread()
+                    _ = utter_state_pipeline_mark_committed(self.handle, token)
                     pastedAt = self.now()
                 })
                 let pasteCommitted = pastedAt != nil
                 guard pasteCommitted || isCurrent(token) else { return }
-                if generation == token { state = .idle }
+                UtterCoreBridge.ensureThread()
+                let wasCurrentGeneration = utter_state_pipeline_is_current(handle, token)
+                _ = utter_state_pipeline_finish_insertion(handle, token)
+                if wasCurrentGeneration { state = .idle }
                 guard !isShuttingDown else { return }
                 if state == .idle, let notice = cleanupStatus.fallbackNotice { onCleanupFallback?(notice) }
                 let latency = DictationLatency(stt: sttDuration, cleanup: cleanupDuration,
@@ -307,30 +322,62 @@ private final class SharedLanguageRecognizer: @unchecked Sendable {
                 onCompleted?(.init(raw: raw, cleaned: cleaned, app: context, timestamp: Date(),
                                    cleanupStatus: cleanupStatus, latency: latency))
             } catch {
-                if isCurrent(token) { fail(error.localizedDescription) }
+                failIfCurrent(token, error.localizedDescription)
             }
         }
     }
 
     func cancel() {
-        let wasIdleOrError = state == .idle || isError
-        generation = UUID()
-        committedGeneration = nil
-        limit?.cancel(); limit = nil
-        for task in work.values { task.cancel() }
-        recorder.cancel(); recorder.onBuffer = nil; transcription.cancelRecording(); context = nil
-        if !wasIdleOrError { state = .idle }
+        UtterCoreBridge.ensureThread()
+        let transitionedToIdle = utter_state_pipeline_cancel(handle)
+        cancelActiveEffects()
+        if transitionedToIdle { state = .idle }
     }
     /// Normal termination must wait for audio deletion and any in-flight paste restoration.
     func shutdown() async {
-        isShuttingDown = true
-        cancel()
+        UtterCoreBridge.ensureThread()
+        let prevPhase = utter_state_pipeline_phase(handle)
+        _ = utter_state_pipeline_begin_shutdown(handle)
+        cancelActiveEffects()
+        if prevPhase != CorePhase.idle && prevPhase != CorePhase.error { state = .idle }
         let pending = Array(work.values)
         for task in pending { await task.value }
         await inserter.waitForPendingRestore()
     }
-    func dismissError() { if isError { state = .idle } }
-    private var isError: Bool { if case .error = state { true } else { false } }
-    private func isCurrent(_ token: UUID) -> Bool { generation == token && !Task.isCancelled }
-    private func fail(_ message: String) { state = .error(message) }
+    func dismissError() {
+        UtterCoreBridge.ensureThread()
+        guard utter_state_pipeline_phase(handle) == CorePhase.error else { return }
+        _ = utter_state_pipeline_dismiss_error(handle)
+        state = .idle
+    }
+    private var isShuttingDown: Bool {
+        UtterCoreBridge.ensureThread()
+        let phase = utter_state_pipeline_phase(handle)
+        return (phase == CorePhase.idle || phase == CorePhase.error) && !utter_state_pipeline_can_start(handle)
+    }
+    private func cancelActiveEffects() {
+        limit?.cancel(); limit = nil
+        for task in work.values { task.cancel() }
+        recorder.cancel(); recorder.onBuffer = nil; transcription.cancelRecording(); context = nil
+    }
+    private func isCurrent(_ token: UInt64) -> Bool {
+        guard !Task.isCancelled else { return false }
+        UtterCoreBridge.ensureThread()
+        return utter_state_pipeline_is_current(handle, token)
+    }
+    private func fail(_ message: String) {
+        UtterCoreBridge.ensureThread()
+        UtterCoreBridge.withUTF8(message) { ptr, len in
+            _ = utter_state_pipeline_fail(handle, ptr, len)
+        }
+        state = .error(message)
+    }
+    private func failIfCurrent(_ token: UInt64, _ message: String) {
+        guard !Task.isCancelled else { return }
+        UtterCoreBridge.ensureThread()
+        let transitioned = UtterCoreBridge.withUTF8(message) { ptr, len in
+            utter_state_pipeline_fail_if_current(handle, token, ptr, len)
+        }
+        if transitioned { state = .error(message) }
+    }
 }
