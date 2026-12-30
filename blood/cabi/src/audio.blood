@@ -52,7 +52,7 @@ pub fn audio_chunker_append(
     mut out_handle: u64,
     mut out_status: i32,
 ) -> i64 {
-    let res: Option<Vec<u8>> = std.hot.try_with_box_mut<utter_audio.CloudAudioChunker, Vec<u8>>(handle) { mut c =>
+    let res: Option<Vec<u8>> = with_shared_box_mut<utter_audio.CloudAudioChunker, Vec<u8>>(handle) { mut c =>
         let chunks: Vec<Vec<u8>> = c.append(samples)
         encode_bytes_list(chunks)
     }
@@ -69,7 +69,7 @@ pub fn audio_chunker_finish(
     mut out_handle: u64,
     mut out_status: i32,
 ) -> i64 {
-    let res: Option<Option<Vec<u8>>> = std.hot.try_with_box_mut<utter_audio.CloudAudioChunker, Option<Vec<u8>>>(handle) { mut c =>
+    let res: Option<Option<Vec<u8>>> = with_shared_box_mut<utter_audio.CloudAudioChunker, Option<Vec<u8>>>(handle) { mut c =>
         c.finish()
     }
     match move res {

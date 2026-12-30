@@ -90,7 +90,7 @@ pub fn state_reservations_begin_using(
     mut out_handle: u64,
     mut out_status: i32,
 ) -> i64 {
-    let res: Option<ReservationOpOutcome> = std.hot.try_with_box_mut<utter_state.LocaleReservationTracker, ReservationOpOutcome>(handle) { mut t =>
+    let res: Option<ReservationOpOutcome> = with_shared_box_mut<utter_state.LocaleReservationTracker, ReservationOpOutcome>(handle) { mut t =>
         match decode_utf8(bcp47) {
             .None => .InvalidInput,
             .Some(key_s) => match t.begin_using(key_s) {
@@ -112,7 +112,7 @@ pub fn state_reservations_end_using(handle: u64, bcp47: [u8]) -> bool {
     let .Some(key_s) = decode_utf8(bcp47) else {
         return false
     }
-    let res: Option<()> = std.hot.try_with_box_mut<utter_state.LocaleReservationTracker, ()>(handle) { mut t =>
+    let res: Option<()> = with_shared_box_mut<utter_state.LocaleReservationTracker, ()>(handle) { mut t =>
         t.end_using(key_s)
     }
     res is .Some(_)
@@ -125,7 +125,7 @@ pub fn state_reservations_begin_install(
     mut out_handle: u64,
     mut out_status: i32,
 ) -> i64 {
-    let res: Option<Result<(), str>> = std.hot.try_with_box_mut<utter_state.LocaleReservationTracker, Result<(), str>>(handle) { mut t =>
+    let res: Option<Result<(), str>> = with_shared_box_mut<utter_state.LocaleReservationTracker, Result<(), str>>(handle) { mut t =>
         t.begin_install()
     }
     match res {
@@ -137,7 +137,7 @@ pub fn state_reservations_begin_install(
 
 @export("utter_state_reservations_end_install")
 pub fn state_reservations_end_install(handle: u64) -> bool {
-    let res: Option<()> = std.hot.try_with_box_mut<utter_state.LocaleReservationTracker, ()>(handle) { mut t =>
+    let res: Option<()> = with_shared_box_mut<utter_state.LocaleReservationTracker, ()>(handle) { mut t =>
         t.end_install()
     }
     res is .Some(_)
@@ -148,7 +148,7 @@ pub fn state_reservations_mark_releasing(handle: u64, bcp47: [u8]) -> bool {
     let .Some(key_s) = decode_utf8(bcp47) else {
         return false
     }
-    let res: Option<()> = std.hot.try_with_box_mut<utter_state.LocaleReservationTracker, ()>(handle) { mut t =>
+    let res: Option<()> = with_shared_box_mut<utter_state.LocaleReservationTracker, ()>(handle) { mut t =>
         t.mark_releasing(key_s)
     }
     res is .Some(_)
@@ -159,7 +159,7 @@ pub fn state_reservations_unmark_releasing(handle: u64, bcp47: [u8]) -> bool {
     let .Some(key_s) = decode_utf8(bcp47) else {
         return false
     }
-    let res: Option<()> = std.hot.try_with_box_mut<utter_state.LocaleReservationTracker, ()>(handle) { mut t =>
+    let res: Option<()> = with_shared_box_mut<utter_state.LocaleReservationTracker, ()>(handle) { mut t =>
         t.unmark_releasing(key_s)
     }
     res is .Some(_)
@@ -175,7 +175,7 @@ pub fn state_reservations_select_evictions(
     mut out_handle: u64,
     mut out_status: i32,
 ) -> i64 {
-    let res: Option<EvictionOpOutcome> = std.hot.try_with_box<utter_state.LocaleReservationTracker, EvictionOpOutcome>(handle) { t =>
+    let res: Option<EvictionOpOutcome> = with_shared_box<utter_state.LocaleReservationTracker, EvictionOpOutcome>(handle) { t =>
         match decode_str_list(encoded_reserved) {
             .None => .InvalidInput,
             .Some(reserved) => match decode_utf8(target_bcp47) {
@@ -210,7 +210,7 @@ pub fn state_pipeline_free(handle: u64) -> bool {
 
 @export("utter_state_pipeline_phase")
 pub fn state_pipeline_phase(handle: u64) -> u8 {
-    let res: Option<u8> = std.hot.try_with_box<utter_state.PipelineCoreState, u8>(handle) { s =>
+    let res: Option<u8> = with_shared_box<utter_state.PipelineCoreState, u8>(handle) { s =>
         pipeline_phase_to_code(s.phase)
     }
     match res {
@@ -221,7 +221,7 @@ pub fn state_pipeline_phase(handle: u64) -> u8 {
 
 @export("utter_state_pipeline_can_start")
 pub fn state_pipeline_can_start(handle: u64) -> bool {
-    let res: Option<bool> = std.hot.try_with_box<utter_state.PipelineCoreState, bool>(handle) { s => s.can_start() }
+    let res: Option<bool> = with_shared_box<utter_state.PipelineCoreState, bool>(handle) { s => s.can_start() }
     match res {
         .Some(v) => v,
         .None => false,
@@ -230,7 +230,7 @@ pub fn state_pipeline_can_start(handle: u64) -> bool {
 
 @export("utter_state_pipeline_has_cancelable_work")
 pub fn state_pipeline_has_cancelable_work(handle: u64) -> bool {
-    let res: Option<bool> = std.hot.try_with_box<utter_state.PipelineCoreState, bool>(handle) { s => s.has_cancelable_work() }
+    let res: Option<bool> = with_shared_box<utter_state.PipelineCoreState, bool>(handle) { s => s.has_cancelable_work() }
     match res {
         .Some(v) => v,
         .None => false,
@@ -239,7 +239,7 @@ pub fn state_pipeline_has_cancelable_work(handle: u64) -> bool {
 
 @export("utter_state_pipeline_is_current")
 pub fn state_pipeline_is_current(handle: u64, gen: u64) -> bool {
-    let res: Option<bool> = std.hot.try_with_box<utter_state.PipelineCoreState, bool>(handle) { s => s.is_current(gen) }
+    let res: Option<bool> = with_shared_box<utter_state.PipelineCoreState, bool>(handle) { s => s.is_current(gen) }
     match res {
         .Some(v) => v,
         .None => false,
@@ -248,7 +248,7 @@ pub fn state_pipeline_is_current(handle: u64, gen: u64) -> bool {
 
 @export("utter_state_pipeline_generation")
 pub fn state_pipeline_generation(handle: u64) -> u64 {
-    let res: Option<u64> = std.hot.try_with_box<utter_state.PipelineCoreState, u64>(handle) { s => s.generation }
+    let res: Option<u64> = with_shared_box<utter_state.PipelineCoreState, u64>(handle) { s => s.generation }
     match res {
         .Some(v) => v,
         .None => 0u64,
@@ -257,7 +257,7 @@ pub fn state_pipeline_generation(handle: u64) -> u64 {
 
 @export("utter_state_pipeline_start_recording")
 pub fn state_pipeline_start_recording(handle: u64) -> u64 {
-    let res: Option<Option<u64>> = std.hot.try_with_box_mut<utter_state.PipelineCoreState, Option<u64>>(handle) { mut s =>
+    let res: Option<Option<u64>> = with_shared_box_mut<utter_state.PipelineCoreState, Option<u64>>(handle) { mut s =>
         s.start_recording()
     }
     match res {
@@ -268,7 +268,7 @@ pub fn state_pipeline_start_recording(handle: u64) -> u64 {
 
 @export("utter_state_pipeline_begin_transcribing")
 pub fn state_pipeline_begin_transcribing(handle: u64, gen: u64) -> bool {
-    let res: Option<bool> = std.hot.try_with_box_mut<utter_state.PipelineCoreState, bool>(handle) { mut s =>
+    let res: Option<bool> = with_shared_box_mut<utter_state.PipelineCoreState, bool>(handle) { mut s =>
         s.begin_transcribing(gen)
     }
     match res {
@@ -279,7 +279,7 @@ pub fn state_pipeline_begin_transcribing(handle: u64, gen: u64) -> bool {
 
 @export("utter_state_pipeline_begin_cleaning")
 pub fn state_pipeline_begin_cleaning(handle: u64, gen: u64) -> bool {
-    let res: Option<bool> = std.hot.try_with_box_mut<utter_state.PipelineCoreState, bool>(handle) { mut s =>
+    let res: Option<bool> = with_shared_box_mut<utter_state.PipelineCoreState, bool>(handle) { mut s =>
         s.begin_cleaning(gen)
     }
     match res {
@@ -293,7 +293,7 @@ pub fn state_pipeline_begin_inserting(handle: u64, gen: u64, transcript: [u8]) -
     let .Some(transcript_s) = decode_utf8(transcript) else {
         return false
     }
-    let res: Option<bool> = std.hot.try_with_box_mut<utter_state.PipelineCoreState, bool>(handle) { mut s =>
+    let res: Option<bool> = with_shared_box_mut<utter_state.PipelineCoreState, bool>(handle) { mut s =>
         s.begin_inserting(gen, transcript_s)
     }
     match res {
@@ -304,7 +304,7 @@ pub fn state_pipeline_begin_inserting(handle: u64, gen: u64, transcript: [u8]) -
 
 @export("utter_state_pipeline_mark_committed")
 pub fn state_pipeline_mark_committed(handle: u64, gen: u64) -> bool {
-    let res: Option<()> = std.hot.try_with_box_mut<utter_state.PipelineCoreState, ()>(handle) { mut s =>
+    let res: Option<()> = with_shared_box_mut<utter_state.PipelineCoreState, ()>(handle) { mut s =>
         s.mark_committed(gen)
     }
     res is .Some(_)
@@ -312,7 +312,7 @@ pub fn state_pipeline_mark_committed(handle: u64, gen: u64) -> bool {
 
 @export("utter_state_pipeline_finish_insertion")
 pub fn state_pipeline_finish_insertion(handle: u64, gen: u64) -> bool {
-    let res: Option<bool> = std.hot.try_with_box_mut<utter_state.PipelineCoreState, bool>(handle) { mut s =>
+    let res: Option<bool> = with_shared_box_mut<utter_state.PipelineCoreState, bool>(handle) { mut s =>
         s.finish_insertion(gen)
     }
     match res {
@@ -323,7 +323,7 @@ pub fn state_pipeline_finish_insertion(handle: u64, gen: u64) -> bool {
 
 @export("utter_state_pipeline_cancel")
 pub fn state_pipeline_cancel(handle: u64) -> bool {
-    let res: Option<bool> = std.hot.try_with_box_mut<utter_state.PipelineCoreState, bool>(handle) { mut s =>
+    let res: Option<bool> = with_shared_box_mut<utter_state.PipelineCoreState, bool>(handle) { mut s =>
         s.cancel()
     }
     match res {
@@ -337,7 +337,7 @@ pub fn state_pipeline_fail(handle: u64, message: [u8]) -> bool {
     let .Some(msg_s) = decode_utf8(message) else {
         return false
     }
-    let res: Option<()> = std.hot.try_with_box_mut<utter_state.PipelineCoreState, ()>(handle) { mut s =>
+    let res: Option<()> = with_shared_box_mut<utter_state.PipelineCoreState, ()>(handle) { mut s =>
         s.fail(msg_s)
     }
     res is .Some(_)
@@ -348,7 +348,7 @@ pub fn state_pipeline_fail_if_current(handle: u64, gen: u64, message: [u8]) -> b
     let .Some(msg_s) = decode_utf8(message) else {
         return false
     }
-    let res: Option<bool> = std.hot.try_with_box_mut<utter_state.PipelineCoreState, bool>(handle) { mut s =>
+    let res: Option<bool> = with_shared_box_mut<utter_state.PipelineCoreState, bool>(handle) { mut s =>
         s.fail_if_current(gen, msg_s)
     }
     match res {
@@ -359,7 +359,7 @@ pub fn state_pipeline_fail_if_current(handle: u64, gen: u64, message: [u8]) -> b
 
 @export("utter_state_pipeline_dismiss_error")
 pub fn state_pipeline_dismiss_error(handle: u64) -> bool {
-    let res: Option<()> = std.hot.try_with_box_mut<utter_state.PipelineCoreState, ()>(handle) { mut s =>
+    let res: Option<()> = with_shared_box_mut<utter_state.PipelineCoreState, ()>(handle) { mut s =>
         s.dismiss_error()
     }
     res is .Some(_)
@@ -367,7 +367,7 @@ pub fn state_pipeline_dismiss_error(handle: u64) -> bool {
 
 @export("utter_state_pipeline_begin_shutdown")
 pub fn state_pipeline_begin_shutdown(handle: u64) -> bool {
-    let res: Option<()> = std.hot.try_with_box_mut<utter_state.PipelineCoreState, ()>(handle) { mut s =>
+    let res: Option<()> = with_shared_box_mut<utter_state.PipelineCoreState, ()>(handle) { mut s =>
         s.begin_shutdown()
     }
     res is .Some(_)

@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 struct DictionaryReplacer {
     struct Rule: Sendable {
@@ -9,10 +10,15 @@ struct DictionaryReplacer {
     /// Precompiled Unicode-aware case-insensitive Trie backed by `libutter_core`.
     struct Compiled: Sendable {
         private final class Handle: @unchecked Sendable {
+            private let lock = OSAllocatedUnfairLock()
             let rawValue: UInt64
 
             init(rawValue: UInt64) {
                 self.rawValue = rawValue
+            }
+
+            func withLockedRaw<R>(_ body: (UInt64) -> R) -> R {
+                lock.withLock { body(rawValue) }
             }
 
             deinit {
@@ -51,9 +57,8 @@ struct DictionaryReplacer {
 
         func replace(_ text: String) -> String {
             guard !text.isEmpty, !isEmpty else { return text }
-            return withExtendedLifetime(handle) {
-                let rawHandle = handle.rawValue
-                return UtterCoreBridge.withUTF8(text) { ptr, len in
+            return handle.withLockedRaw { rawHandle in
+                UtterCoreBridge.withUTF8(text) { ptr, len in
                     (try? UtterCoreBridge.callString(
                         initialCapacity: max(256, text.utf8.count + 256)
                     ) { outPtr, outLen, outHandle, outStatus in

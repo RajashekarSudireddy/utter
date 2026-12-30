@@ -13,8 +13,48 @@ pub fn version() -> u32 {
     1u32
 }
 
+priv fn with_shared_box<T: std.Storable + ?Discard, R: ?Discard>(
+    handle: u64,
+    f: |T| -> R from { f },
+) -> Option<R> {
+    let key: std.hot.BoxKey<T> = std.hot.box_key<T>()
+    while true {
+        match std.hot.try_box_lease<T>(handle, key) {
+            .Claimed(pair) => {
+                let (lease, value) = move pair
+                let res: R = f(value)
+                std.hot.box_restore<T>(move lease, move value)
+                return Option<R>.Some(move res)
+            }
+            .Busy => {}
+            .Invalid => return Option<R>.None,
+        }
+    }
+    Option<R>.None
+}
+
+priv fn with_shared_box_mut<T: std.Storable + ?Discard, R: ?Discard>(
+    handle: u64,
+    f: |mut T| -> R from { f },
+) -> Option<R> {
+    let key: std.hot.BoxKey<T> = std.hot.box_key<T>()
+    while true {
+        match std.hot.try_box_lease<T>(handle, key) {
+            .Claimed(pair) => {
+                let (lease, value) = move pair
+                let res: R = f(mut value)
+                std.hot.box_restore<T>(move lease, move value)
+                return Option<R>.Some(move res)
+            }
+            .Busy => {}
+            .Invalid => return Option<R>.None,
+        }
+    }
+    Option<R>.None
+}
+
 priv fn buf_len_inner(handle: u64) -> u64 {
-    let res: Option<u64> = std.hot.try_with_box<Vec<u8>, u64>(handle) { v => v.len() }
+    let res: Option<u64> = with_shared_box<Vec<u8>, u64>(handle) { v => v.len() }
     match res {
         .Some(n) => n,
         .None => 0u64,
@@ -22,17 +62,24 @@ priv fn buf_len_inner(handle: u64) -> u64 {
 }
 
 priv fn buf_copy_inner(handle: u64, mut dst: [u8]) -> u64 {
-    let taken: Option<Vec<u8>> = std.hot.try_box_take<Vec<u8>>(handle)
-    let .Some(v) = move taken else {
-        return 0u64
+    let key: std.hot.BoxKey<Vec<u8>> = std.hot.box_key<Vec<u8>>()
+    while true {
+        match std.hot.try_box_lease<Vec<u8>>(handle, key) {
+            .Claimed(pair) => {
+                let (lease, v) = move pair
+                let copied: u64 = if dst.len() == 0u64 || v.len() == 0u64 {
+                    0u64
+                } else {
+                    std.slice.copy_bytes(mut dst, v)
+                }
+                std.hot.box_restore<Vec<u8>>(move lease, move v)
+                return copied
+            }
+            .Busy => {}
+            .Invalid => return 0u64,
+        }
     }
-    let copied: u64 = if dst.len() == 0u64 || v.len() == 0u64 {
-        0u64
-    } else {
-        std.slice.copy_bytes(mut dst, v)
-    }
-    let _ = std.hot.try_box_put<Vec<u8>>(handle, move v)
-    copied
+    0u64
 }
 
 priv fn buf_free_inner(handle: u64) -> bool {

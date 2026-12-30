@@ -36,7 +36,7 @@ pub fn hotkey_free(handle: u64) -> bool {
 
 @export("utter_hotkey_reset")
 pub fn hotkey_reset(handle: u64) -> bool {
-    let res: Option<()> = std.hot.try_with_box_mut<utter_hotkey.HotkeyGesture, ()>(handle) { mut g =>
+    let res: Option<()> = with_shared_box_mut<utter_hotkey.HotkeyGesture, ()>(handle) { mut g =>
         g = utter_hotkey.HotkeyGesture.new()
     }
     res is .Some(_)
@@ -44,7 +44,7 @@ pub fn hotkey_reset(handle: u64) -> bool {
 
 @export("utter_hotkey_is_recording")
 pub fn hotkey_is_recording(handle: u64) -> bool {
-    let res: Option<bool> = std.hot.try_with_box<utter_hotkey.HotkeyGesture, bool>(handle) { g => g.is_recording }
+    let res: Option<bool> = with_shared_box<utter_hotkey.HotkeyGesture, bool>(handle) { g => g.is_recording }
     match res {
         .Some(v) => v,
         .None => false,
@@ -53,7 +53,7 @@ pub fn hotkey_is_recording(handle: u64) -> bool {
 
 @export("utter_hotkey_is_locked")
 pub fn hotkey_is_locked(handle: u64) -> bool {
-    let res: Option<bool> = std.hot.try_with_box<utter_hotkey.HotkeyGesture, bool>(handle) { g => g.is_locked }
+    let res: Option<bool> = with_shared_box<utter_hotkey.HotkeyGesture, bool>(handle) { g => g.is_locked }
     match res {
         .Some(v) => v,
         .None => false,
@@ -62,7 +62,7 @@ pub fn hotkey_is_locked(handle: u64) -> bool {
 
 @export("utter_hotkey_remaining_hold_delay")
 pub fn hotkey_remaining_hold_delay(handle: u64, time: f64, mut out_delay: f64) -> bool {
-    let res: Option<Option<f64>> = std.hot.try_with_box<utter_hotkey.HotkeyGesture, Option<f64>>(handle) { g =>
+    let res: Option<Option<f64>> = with_shared_box<utter_hotkey.HotkeyGesture, Option<f64>>(handle) { g =>
         g.remaining_hold_delay(time)
     }
     match res {
@@ -82,7 +82,7 @@ pub fn hotkey_handle(handle: u64, input_code: u8, time: f64) -> u8 {
     let .Some(input) = hotkey_input_from_code(input_code) else {
         return 0u8
     }
-    let res: Option<Option<utter_hotkey.HotkeyAction>> = std.hot.try_with_box_mut<utter_hotkey.HotkeyGesture, Option<utter_hotkey.HotkeyAction>>(handle) { mut g =>
+    let res: Option<Option<utter_hotkey.HotkeyAction>> = with_shared_box_mut<utter_hotkey.HotkeyGesture, Option<utter_hotkey.HotkeyAction>>(handle) { mut g =>
         g.handle_one(input, time)
     }
     match res {
