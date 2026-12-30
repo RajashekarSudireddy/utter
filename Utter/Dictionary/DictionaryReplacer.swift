@@ -18,7 +18,7 @@ struct DictionaryReplacer {
             }
 
             func withLockedRaw<R>(_ body: (UInt64) -> R) -> R {
-                lock.withLock { body(rawValue) }
+                lock.withLockUnchecked { body(rawValue) }
             }
 
             deinit {
