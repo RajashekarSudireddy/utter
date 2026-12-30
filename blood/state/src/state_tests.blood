@@ -1,0 +1,622 @@
+namespace utter_state
+
+// ============================================================================
+// 1. APIKey helpers (key_store.blood)
+// ============================================================================
+
+test "normalize_api_key strips ASCII spaces tabs CR and LF" {
+    assert normalize_api_key("") == ""
+    assert normalize_api_key("sk-or-v1-plain") == "sk-or-v1-plain"
+    assert normalize_api_key("  first-key\n") == "first-key"
+    assert normalize_api_key(" replacement-key ") == "replacement-key"
+    assert normalize_api_key("  sk-or-v1-abc\r\ndef\tghi \n ") == "sk-or-v1-abcdefghi"
+    assert normalize_api_key(" \nsk-or-v1-line1\r\nline2\t") == "sk-or-v1-line1line2"
+    assert normalize_api_key("  replacement\r\n-key\t\n") == "replacement-key"
+    assert normalize_api_key(" \n\t\r ") == ""
+}
+
+test "normalize_api_key strips all Unicode White_Space scalars and keeps non-whitespace" {
+    // All 25 Unicode White_Space code points (matching Foundation's whitespacesAndNewlines):
+    // U+0009..U+000D, U+0020, U+0085, U+00A0, U+1680, U+2000..U+200A,
+    // U+2028, U+2029, U+202F, U+205F, U+3000.
+    let raw = std.text.Builder.new()
+    raw.push_str("sk")
+    raw.push_scalar(0x0009u32)
+    raw.push_scalar(0x000Au32)
+    raw.push_scalar(0x000Bu32)
+    raw.push_scalar(0x000Cu32)
+    raw.push_scalar(0x000Du32)
+    raw.push_scalar(0x0020u32)
+    raw.push_str("-or")
+    raw.push_scalar(0x0085u32)
+    raw.push_scalar(0x00A0u32)
+    raw.push_scalar(0x1680u32)
+    raw.push_str("-v1")
+    for cp in 0x2000u32..=0x200Au32 {
+        raw.push_scalar(cp)
+    }
+    raw.push_scalar(0x2028u32)
+    raw.push_scalar(0x2029u32)
+    raw.push_scalar(0x202Fu32)
+    raw.push_scalar(0x205Fu32)
+    raw.push_scalar(0x3000u32)
+    raw.push_str("-key_123")
+    assert normalize_api_key(raw.finish()) == "sk-or-v1-key_123"
+    // Non-whitespace Unicode (e.g. accented letters, zero-width space U+200B) is preserved.
+    assert normalize_api_key("  caf\u{00E9}\u{200B}key \n") == "caf\u{00E9}\u{200B}key"
+}
+
+test "ApiKeyCache lifecycle distinguishes unpopulated from empty cached key" {
+    let cache = ApiKeyCache.new()
+    assert cache.get_cached() == .None
+    assert !cache.has_cached_key()
+
+    // Successful read or save caches normalized value.
+    cache.set_cached("  recovered\nkey ")
+    assert cache.get_cached() == .Some("recoveredkey")
+    assert cache.has_cached_key()
+
+    // Replacement updates cache with normalized value.
+    cache.set_cached("  replacement\r\n-key\t\n")
+    assert cache.get_cached() == .Some("replacement-key")
+    assert cache.has_cached_key()
+
+    // Saving whitespace-only caches .Some("") (cache hit without re-reading disk),
+    // while has_cached_key reports false.
+    cache.set_cached(" \n\t ")
+    assert cache.get_cached() == .Some("")
+    assert !cache.has_cached_key()
+
+    // Clearing invalidates cache back to .None.
+    cache.clear()
+    assert cache.get_cached() == .None
+    assert !cache.has_cached_key()
+
+    // Can repopulate after clear.
+    cache.set_cached("sk-fresh")
+    assert cache.get_cached() == .Some("sk-fresh")
+    assert cache.has_cached_key()
+}
+
+test "ApiKeyCache satisfies Portable and Storable via std.hot shared box" {
+    let cache = ApiKeyCache.new()
+    cache.set_cached("  sk-shared\n ")
+    let boxed = std.hot.try_box_new_shared(move cache)
+    let raw = match boxed {
+        .Ok(h) => h,
+        .Err(_) => {
+            assert false
+            0u64
+        },
+    }
+    assert std.hot.with_box<ApiKeyCache, bool>(raw) { c => c.has_cached_key() }
+    std.hot.with_box_mut<ApiKeyCache, ()>(raw) { mut c => c.set_cached("  sk-updated\t") }
+    let got = std.hot.with_box<ApiKeyCache, Option<str>>(raw) { c => c.get_cached() }
+    assert got == .Some("sk-updated")
+    std.hot.box_drop<ApiKeyCache>(raw)
+}
+
+// ============================================================================
+// 2. HistoryRetention (retention.blood)
+// ============================================================================
+
+test "HistoryRetention raw_value from_raw and title round-trip" {
+    let all = [
+        (HistoryRetention.Forever, "forever", "Forever"),
+        (HistoryRetention.ThirtyDays, "thirtyDays", "30 days"),
+        (HistoryRetention.SevenDays, "sevenDays", "7 days"),
+        (HistoryRetention.Off, "off", "Off"),
+    ]
+    for entry in all {
+        let r = entry.0
+        let raw = entry.1
+        let title = entry.2
+        assert r.raw_value() == raw
+        assert HistoryRetention.from_raw(raw) == .Some(r)
+        assert r.title() == title
+    }
+
+    // Invalid raw values return .None.
+    assert HistoryRetention.from_raw("") == .None
+    assert HistoryRetention.from_raw("Forever") == .None
+    assert HistoryRetention.from_raw("OFF") == .None
+    assert HistoryRetention.from_raw("30 days") == .None
+    assert HistoryRetention.from_raw("thirty_days") == .None
+    assert HistoryRetention.from_raw("seven_days") == .None
+    assert HistoryRetention.from_raw(" forever ") == .None
+}
+
+test "HistoryRetention cutoff_epoch_seconds matches exact day windows" {
+    let now = 2000000000.0
+    assert HistoryRetention.Forever.cutoff_epoch_seconds(now) == .None
+    assert HistoryRetention.Off.cutoff_epoch_seconds(now) == .None
+    assert HistoryRetention.ThirtyDays.cutoff_epoch_seconds(now) == .Some(now - 30.0 * 86400.0)
+    assert HistoryRetention.SevenDays.cutoff_epoch_seconds(now) == .Some(now - 7.0 * 86400.0)
+
+    // Matches HistoryTests.retentionPrunesOnlyExpiredHistory:
+    // timestamps at [0, 7, 8, 30, 31] days ago keep 5 / 4 / 2 / 0 records respectively.
+    let offsets_days = [0.0f64, 7.0, 8.0, 30.0, 31.0]
+    let kept_thirty = match HistoryRetention.ThirtyDays.cutoff_epoch_seconds(now) {
+        .Some(cutoff) => {
+            let count = 0u64
+            for d in offsets_days {
+                if now - d * 86400.0 >= cutoff {
+                    count = count + 1u64
+                }
+            }
+            count
+        },
+        .None => 0u64,
+    }
+    assert kept_thirty == 4u64
+
+    let kept_seven = match HistoryRetention.SevenDays.cutoff_epoch_seconds(now) {
+        .Some(cutoff) => {
+            let count = 0u64
+            for d in offsets_days {
+                if now - d * 86400.0 >= cutoff {
+                    count = count + 1u64
+                }
+            }
+            count
+        },
+        .None => 0u64,
+    }
+    assert kept_seven == 2u64
+}
+
+test "HistoryRetention supports Copy Eq and Show" {
+    let a = HistoryRetention.ThirtyDays
+    let b = a
+    assert a == b
+    assert a != HistoryRetention.SevenDays
+    assert std.text.show(a) == "HistoryRetention.ThirtyDays"
+}
+
+// ============================================================================
+// 3. LocaleReservationTracker (reservations.blood)
+// ============================================================================
+
+test "canonical_locale_key lowercases ASCII BCP-47 tags" {
+    assert canonical_locale_key("en-US") == "en-us"
+    assert canonical_locale_key("fr-FR") == "fr-fr"
+    assert canonical_locale_key("zh-Hant-TW") == "zh-hant-tw"
+    assert canonical_locale_key("de-de") == "de-de"
+    assert canonical_locale_key("") == ""
+}
+
+test "LocaleReservationTracker refcounts concurrent users case-insensitively" {
+    let t = LocaleReservationTracker.new()
+    assert !t.is_in_use("en-US")
+
+    assert t.begin_using("en-US") == .Ok(())
+    assert t.is_in_use("en-us")
+    assert t.is_in_use("EN-US")
+
+    // Second concurrent user increments count.
+    assert t.begin_using("en-us") == .Ok(())
+    t.end_using("EN-US")
+    assert t.is_in_use("en-us")
+
+    // Final user ends -> no longer in use.
+    t.end_using("en-US")
+    assert !t.is_in_use("en-us")
+
+    // Extra end_using on unused key is a safe no-op.
+    t.end_using("en-us")
+    t.end_using("fr-FR")
+    assert !t.is_in_use("en-us")
+    assert !t.is_in_use("fr-fr")
+}
+
+test "LocaleReservationTracker serializes installs and blocks releasing locales" {
+    let t = LocaleReservationTracker.new()
+    assert !t.is_installing()
+
+    assert t.begin_install() == .Ok(())
+    assert t.is_installing()
+    assert t.begin_install() == .Err(
+        "Another speech asset download is in progress. Try again when it finishes."
+    )
+
+    t.end_install()
+    assert !t.is_installing()
+    assert t.begin_install() == .Ok(())
+    t.end_install()
+
+    // Matches SpeechLocaleReservationTests.recordingCannotStartOnLocaleBeingReleased.
+    assert !t.is_releasing("en-US")
+    t.mark_releasing("en-US")
+    assert t.is_releasing("en-us")
+    assert t.begin_using("en-us") == .Err(
+        "Apple speech assets for this language are being changed. Try again."
+    )
+    assert !t.is_in_use("en-us")
+
+    // Other locales remain usable while en-us is releasing.
+    assert t.begin_using("de-DE") == .Ok(())
+    t.end_using("de-DE")
+
+    t.unmark_releasing("EN-US")
+    t.unmark_releasing("en-us")
+    assert !t.is_releasing("en-us")
+    t.mark_releasing("en-US")
+    t.mark_releasing("en-us")
+    assert t.is_releasing("en-us")
+    t.unmark_releasing("en-us")
+    assert !t.is_releasing("en-us")
+    assert t.begin_using("en-US") == .Ok(())
+    t.end_using("en-US")
+}
+
+test "select_eviction_candidates reclaims idle locale without evicting active speech" {
+    // Matches fullInventoryReclaimsIdleLocaleAndRetriesFailedDownloadWithoutEvictingActiveSpeech.
+    let t = LocaleReservationTracker.new()
+    assert t.begin_using("en-US") == .Ok(())
+
+    let reserved = ["en-US", "fr-FR"]
+    let cands = t.select_eviction_candidates(reserved, "de-DE", 2u64)
+    assert cands == .Ok(["fr-fr"])
+
+    // After releasing fr-fr and reserving de-de, retrying de-de needs no eviction.
+    let after_reserve = ["en-US", "de-DE"]
+    assert t.select_eviction_candidates(after_reserve, "de-de", 2u64) == .Ok([])
+    t.end_using("en-us")
+}
+
+test "select_eviction_candidates fails when all reserved locales are active then succeeds on retry" {
+    // Matches allActiveReservationsArePreservedAndRetrySucceedsWhenRecordingFinishes.
+    let t = LocaleReservationTracker.new()
+    assert t.begin_using("en-US") == .Ok(())
+    assert t.begin_using("fr-FR") == .Ok(())
+
+    let reserved = ["en-US", "fr-FR"]
+    assert t.select_eviction_candidates(reserved, "de-DE", 2u64) == .Err(
+        "Apple speech language reservations are full. Stop dictation, then retry the download."
+    )
+
+    t.end_using("fr-FR")
+    assert t.select_eviction_candidates(reserved, "de-DE", 2u64) == .Ok(["fr-fr"])
+}
+
+test "select_eviction_candidates handles already reserved below capacity fallback and zero cap" {
+    let t = LocaleReservationTracker.new()
+
+    // Already reserved target needs no eviction even at capacity (case-insensitive).
+    assert t.select_eviction_candidates(["en-US", "fr-FR"], "FR-fr", 2u64) == .Ok([])
+
+    // Below capacity needs no eviction.
+    assert t.select_eviction_candidates(["en-US"], "de-DE", 2u64) == .Ok([])
+    assert t.select_eviction_candidates([], "de-DE", 2u64) == .Ok([])
+
+    // Matches failedReleaseTriesAnotherUnusedLocale: returns all unused in order so
+    // caller can fall back to fr-fr when releasing en-us returns false.
+    assert t.select_eviction_candidates(["en-US", "fr-FR"], "de-DE", 2u64) == .Ok(["en-us", "fr-fr"])
+
+    // Over capacity (3 reserved, max 2 -> needs 2 evictions):
+    assert t.begin_using("en-US") == .Ok(())
+    assert t.select_eviction_candidates(["en-US", "fr-FR", "es-ES"], "de-DE", 2u64) == .Ok(["fr-fr", "es-es"])
+    assert t.begin_using("fr-FR") == .Ok(())
+    assert t.select_eviction_candidates(["en-US", "fr-FR", "es-ES"], "de-DE", 2u64) == .Err(
+        "Apple speech language reservations are full. Stop dictation, then retry the download."
+    )
+    t.end_using("en-US")
+    t.end_using("fr-FR")
+
+    // Zero capacity: cannot evict below 0 unless target is already reserved.
+    assert t.select_eviction_candidates([], "de-DE", 0u64) == .Err(
+        "Apple speech language reservations are full. Stop dictation, then retry the download."
+    )
+    assert t.select_eviction_candidates(["de-DE"], "de-de", 0u64) == .Ok([])
+}
+
+test "LocaleReservationTracker satisfies Portable and Storable via std.hot shared box" {
+    let t = LocaleReservationTracker.new()
+    let boxed = std.hot.try_box_new_shared(move t)
+    let raw = match boxed {
+        .Ok(h) => h,
+        .Err(_) => {
+            assert false
+            0u64
+        },
+    }
+    let res = std.hot.with_box_mut<LocaleReservationTracker, Result<(), str>>(raw) { mut tracker =>
+        tracker.begin_using("en-US")
+    }
+    assert res == .Ok(())
+    assert std.hot.with_box<LocaleReservationTracker, bool>(raw) { tracker =>
+        tracker.is_in_use("en-us")
+    }
+    std.hot.box_drop<LocaleReservationTracker>(raw)
+}
+
+// ============================================================================
+// 4. PipelineCoreState & format_latency_label (pipeline_state.blood)
+// ============================================================================
+
+test "PipelineCoreState happy path phases labels and commit lock" {
+    let s = PipelineCoreState.new()
+    assert s.phase == .Idle
+    assert s.generation == 0u64
+    assert s.committed_generation == .None
+    assert !s.is_shutting_down
+    assert s.last_transcript == ""
+    assert s.can_start()
+    assert !s.has_cancelable_work()
+    assert s.phase_label() == "Ready to dictate"
+
+    // Start recording.
+    let gen = match s.start_recording() {
+        .Some(g) => g,
+        .None => {
+            assert false
+            0u64
+        },
+    }
+    assert gen == 1u64
+    assert s.phase == .Recording
+    assert s.is_current(gen)
+    assert !s.can_start()
+    assert s.has_cancelable_work()
+    assert s.phase_label() == "Recording"
+
+    // Duplicate start_recording while active is ignored.
+    assert s.start_recording() == .None
+    assert s.generation == 1u64
+
+    // Transcribing.
+    assert s.begin_transcribing(gen)
+    assert s.phase == .Transcribing
+    assert s.has_cancelable_work()
+    assert s.phase_label() == "Transcribing\u{2026}"
+
+    // Cleaning.
+    assert s.begin_cleaning(gen)
+    assert s.phase == .Cleaning
+    assert s.has_cancelable_work()
+    assert s.phase_label() == "Preparing text\u{2026}"
+
+    // Inserting sets last_transcript immediately before paste.
+    assert s.begin_inserting(gen, "cleaned transcript")
+    assert s.phase == .Inserting
+    assert s.last_transcript == "cleaned transcript"
+    assert s.phase_label() == "Pasting\u{2026}"
+    assert s.has_cancelable_work()
+
+    // Marking committed flips has_cancelable_work to false.
+    s.mark_committed(gen)
+    assert s.committed_generation == .Some(gen)
+    assert !s.has_cancelable_work()
+
+    // Finishing returns true and transitions back to Idle.
+    assert s.finish_insertion(gen)
+    assert s.phase == .Idle
+    assert s.can_start()
+    assert !s.has_cancelable_work()
+    assert s.last_transcript == "cleaned transcript"
+}
+
+test "PipelineCoreState allows skipping cleaning for short transcripts or disabled cleanup" {
+    let s = PipelineCoreState.new()
+    let gen = match s.start_recording() {
+        .Some(g) => g,
+        .None => 0u64,
+    }
+    assert gen == 1u64
+    assert s.begin_transcribing(gen)
+    assert s.begin_inserting(gen, "hello world")
+    assert s.phase == .Inserting
+    assert s.last_transcript == "hello world"
+    assert s.finish_insertion(gen)
+    assert s.phase == .Idle
+}
+
+test "PipelineCoreState pre-paste cancel drops completion and ignores late transitions" {
+    // Matches PipelineTests.prePasteCancelAbortsBeforePasteAndDropsCompletion
+    // and cancellationDuringCleanupNeverPastesRawOrNotifies.
+    let s = PipelineCoreState.new()
+    let gen = match s.start_recording() {
+        .Some(g) => g,
+        .None => 0u64,
+    }
+    assert s.begin_transcribing(gen)
+    assert s.begin_cleaning(gen)
+    assert s.begin_inserting(gen, "pending text")
+    assert s.has_cancelable_work()
+
+    assert s.cancel()
+    assert s.phase == .Idle
+    assert !s.is_current(gen)
+    assert s.committed_generation == .None
+    assert !s.finish_insertion(gen)
+    assert !s.fail_if_current(gen, "Cancelled")
+    assert s.phase == .Idle
+
+    // Stale mark_committed cannot overwrite committed_generation.
+    s.mark_committed(gen)
+    assert s.committed_generation == .None
+}
+
+test "PipelineCoreState post-paste cancel during next recording does not clobber active recording" {
+    // Matches PipelineTests.postPasteCancelPreservesCompletionAndNotices and
+    // postPasteMissingKeyCompletionDuringNextRecordingDefersNoticeUntilIdle.
+    let s = PipelineCoreState.new()
+    let g1 = match s.start_recording() {
+        .Some(g) => g,
+        .None => 0u64,
+    }
+    assert s.begin_transcribing(g1)
+    assert s.begin_inserting(g1, "first dictation")
+    assert s.has_cancelable_work()
+
+    s.mark_committed(g1)
+    assert !s.has_cancelable_work()
+
+    // User cancels during 350 ms clipboard restore and starts Dictation #2.
+    assert s.cancel()
+    assert s.phase == .Idle
+    let g2 = match s.start_recording() {
+        .Some(g) => g,
+        .None => 0u64,
+    }
+    assert g2 > g1
+    assert s.phase == .Recording
+
+    // Dictation #1 finishes its restore while Dictation #2 is recording:
+    // must NOT clobber Dictation #2's Recording phase.
+    assert !s.finish_insertion(g1)
+    assert s.phase == .Recording
+    assert s.is_current(g2)
+
+    // Dictation #2 completes normally.
+    assert s.begin_transcribing(g2)
+    assert s.begin_inserting(g2, "second dictation")
+    s.mark_committed(g2)
+    assert s.finish_insertion(g2)
+    assert s.phase == .Idle
+    assert s.last_transcript == "second dictation"
+}
+
+test "PipelineCoreState cancel while idle or error bumps generation without state change" {
+    // Matches PipelineTests.cancelWhileIdleOrErrorDoesNotReemitIdleStateChange.
+    let s = PipelineCoreState.new()
+    let g0 = s.generation
+    assert !s.cancel()
+    assert s.phase == .Idle
+    assert s.generation == g0 + 1u64
+
+    s.fail("Mic missing")
+    assert s.phase == .Error
+    assert s.phase_label() == "Mic missing"
+    assert s.can_start()
+    assert !s.has_cancelable_work()
+
+    let g1 = s.generation
+    assert !s.cancel()
+    assert s.phase == .Error
+    assert s.phase_label() == "Mic missing"
+    assert s.generation == g1 + 1u64
+
+    // Dismiss error returns to Idle; dismiss in non-Error is a no-op.
+    s.dismiss_error()
+    assert s.phase == .Idle
+    assert s.error_message == ""
+    assert s.phase_label() == "Ready to dictate"
+}
+
+test "PipelineCoreState failure preserves last_transcript and allows retry" {
+    // Matches failureDeletesAudioAndCanRetry and insertionFailureKeepsTranscriptForManualCopy.
+    let s = PipelineCoreState.new()
+    let g1 = match s.start_recording() {
+        .Some(g) => g,
+        .None => 0u64,
+    }
+    assert s.begin_transcribing(g1)
+    assert s.begin_cleaning(g1)
+    assert s.begin_inserting(g1, "important text")
+    assert s.fail_if_current(g1, "Target closed")
+    assert s.phase == .Error
+    assert s.phase_label() == "Target closed"
+    assert s.last_transcript == "important text"
+
+    // Retry from Error clears error_message and enters Recording.
+    let g2 = match s.start_recording() {
+        .Some(g) => g,
+        .None => 0u64,
+    }
+    assert g2 == g1 + 1u64
+    assert s.phase == .Recording
+    assert s.error_message == ""
+    assert s.last_transcript == "important text"
+
+    // dismiss_error while Recording does nothing.
+    s.dismiss_error()
+    assert s.phase == .Recording
+}
+
+test "PipelineCoreState begin_shutdown cancels work and permanently prevents restart" {
+    // Matches PipelineTests.shutdownWaitsForTranscriptionCleanup.
+    let s = PipelineCoreState.new()
+    let g1 = match s.start_recording() {
+        .Some(g) => g,
+        .None => 0u64,
+    }
+    assert s.begin_transcribing(g1)
+
+    s.begin_shutdown()
+    assert s.is_shutting_down
+    assert s.phase == .Idle
+    assert !s.is_current(g1)
+    assert !s.can_start()
+    assert s.start_recording() == .None
+    assert !s.begin_cleaning(g1)
+    assert !s.begin_inserting(g1, "late response")
+    assert s.last_transcript == ""
+    assert !s.fail_if_current(g1, "late error")
+    assert s.phase == .Idle
+
+    // Even if fail() is called during shutdown, can_start stays false.
+    s.fail("shutdown error")
+    assert !s.can_start()
+    assert s.start_recording() == .None
+}
+
+test "PipelineCoreState rejects out-of-order and wrong-generation transitions" {
+    let s = PipelineCoreState.new()
+    assert !s.begin_transcribing(0u64)
+    assert !s.begin_cleaning(0u64)
+    assert !s.begin_inserting(0u64, "nope")
+    assert s.last_transcript == ""
+
+    let g1 = match s.start_recording() {
+        .Some(g) => g,
+        .None => 0u64,
+    }
+    assert !s.begin_transcribing(g1 + 1u64)
+    assert !s.begin_cleaning(g1)
+    assert !s.begin_inserting(g1, "too early")
+    assert s.phase == .Recording
+    assert s.last_transcript == ""
+
+    assert s.begin_transcribing(g1)
+    assert !s.begin_transcribing(g1)
+    assert !s.begin_cleaning(g1 + 1u64)
+    assert !s.begin_inserting(g1 + 1u64, "wrong gen")
+    assert s.phase == .Transcribing
+    assert s.last_transcript == ""
+}
+
+test "format_latency_label formats one-decimal timings with middle dots" {
+    assert format_latency_label(1.0, 0.9, 2.1) == "STT 1.0 s \u{00B7} Cleanup 0.9 s \u{00B7} Total 2.1 s"
+    assert format_latency_label(0.0, 0.0, 0.0) == "STT 0.0 s \u{00B7} Cleanup 0.0 s \u{00B7} Total 0.0 s"
+    // Ties-to-even rounding matches IEEE-754 printf %.1f (12.95 is 12.949999999999999... in f64).
+    assert format_latency_label(1.25, 1.35, 12.75) == "STT 1.2 s \u{00B7} Cleanup 1.4 s \u{00B7} Total 12.8 s"
+    assert format_latency_label(0.04, 0.06, 12.95) == "STT 0.0 s \u{00B7} Cleanup 0.1 s \u{00B7} Total 12.9 s"
+}
+
+test "PipelinePhase supports Copy Eq and Show" {
+    let p = PipelinePhase.Transcribing
+    let q = p
+    assert p == q
+    assert p != PipelinePhase.Idle
+    assert std.text.show(p) == "PipelinePhase.Transcribing"
+}
+
+test "PipelineCoreState satisfies Portable and Storable via std.hot shared box" {
+    let s = PipelineCoreState.new()
+    let boxed = std.hot.try_box_new_shared(move s)
+    let raw = match boxed {
+        .Ok(h) => h,
+        .Err(_) => {
+            assert false
+            0u64
+        },
+    }
+    let gen = std.hot.with_box_mut<PipelineCoreState, Option<u64>>(raw) { mut st =>
+        st.start_recording()
+    }
+    assert gen == .Some(1u64)
+    let label = std.hot.with_box<PipelineCoreState, str>(raw) { st => st.phase_label() }
+    assert label == "Recording"
+    std.hot.box_drop<PipelineCoreState>(raw)
+}

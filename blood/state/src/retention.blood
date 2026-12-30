@@ -1,0 +1,52 @@
+namespace utter_state
+
+priv const SECONDS_PER_DAY: f64 = 86400.0
+
+/// History retention window matching `HistorySettings.swift`.
+@derive(Copy, Eq, Show)
+pub enum HistoryRetention {
+    Forever,
+    ThirtyDays,
+    SevenDays,
+    Off,
+}
+
+pub fn HistoryRetention.raw_value(r: HistoryRetention) -> str {
+    match r {
+        .Forever => "forever",
+        .ThirtyDays => "thirtyDays",
+        .SevenDays => "sevenDays",
+        .Off => "off",
+    }
+}
+
+pub fn HistoryRetention.from_raw(s: str) -> Option<HistoryRetention> {
+    if s == "forever" {
+        .Some(.Forever)
+    } else if s == "thirtyDays" {
+        .Some(.ThirtyDays)
+    } else if s == "sevenDays" {
+        .Some(.SevenDays)
+    } else if s == "off" {
+        .Some(.Off)
+    } else {
+        .None
+    }
+}
+
+pub fn HistoryRetention.title(r: HistoryRetention) -> str {
+    match r {
+        .Forever => "Forever",
+        .ThirtyDays => "30 days",
+        .SevenDays => "7 days",
+        .Off => "Off",
+    }
+}
+
+pub fn HistoryRetention.cutoff_epoch_seconds(r: HistoryRetention, now_epoch_s: f64) -> Option<f64> {
+    match r {
+        .Forever | .Off => .None,
+        .ThirtyDays => .Some(now_epoch_s - 30.0 * SECONDS_PER_DAY),
+        .SevenDays => .Some(now_epoch_s - 7.0 * SECONDS_PER_DAY),
+    }
+}

@@ -1,0 +1,56 @@
+namespace utter_state
+
+/// Removes all Unicode whitespace and newline characters from an API key,
+/// matching Foundation's `CharacterSet.whitespacesAndNewlines`.
+pub fn normalize_api_key(raw: str) -> str {
+    let out = std.text.Builder.with_capacity(raw.len())
+    for c in raw.chars() {
+        if !std.text.is_whitespace(c) {
+            out.push_char(c)
+        }
+    }
+    out.finish()
+}
+
+/// In-memory cache of a normalized API key.
+///
+/// `.None` means the cache is unpopulated (caller must read backing storage).
+/// `.Some("")` means storage was read or saved as empty (cache hit, no key present).
+pub struct ApiKeyCache {
+    priv cached: Option<str>,
+}
+
+pub fn ApiKeyCache.new() -> ApiKeyCache {
+    ApiKeyCache { cached: .None }
+}
+
+pub fn ApiKeyCache.get_cached(c: ApiKeyCache) -> Option<str> {
+    match c.cached {
+        .Some(k) => .Some(k.clone()),
+        .None => .None,
+    }
+}
+
+pub fn ApiKeyCache.set_cached(mut c: ApiKeyCache, key: str) {
+    let normalized = normalize_api_key(key)
+    let prev = std.mem.replace(mut c.cached, .Some(move normalized))
+    match move prev {
+        .Some(old) => std.text.zeroize(mut old),
+        .None => {},
+    }
+}
+
+pub fn ApiKeyCache.clear(mut c: ApiKeyCache) {
+    let prev = std.mem.replace(mut c.cached, .None)
+    match move prev {
+        .Some(old) => std.text.zeroize(mut old),
+        .None => {},
+    }
+}
+
+pub fn ApiKeyCache.has_cached_key(c: ApiKeyCache) -> bool {
+    match c.cached {
+        .Some(k) => !k.is_empty(),
+        .None => false,
+    }
+}
