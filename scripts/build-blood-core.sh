@@ -187,6 +187,7 @@ sync_header() {
     fail "Could not copy UtterCore.h to $dst."
   fi
   xattr -c "$tmp_dst" 2>/dev/null || true
+  chmod 0644 "$tmp_dst"
   if ! mv -f "$tmp_dst" "$dst"; then
     rm -f "$tmp_dst"
     fail "Could not update $dst."
