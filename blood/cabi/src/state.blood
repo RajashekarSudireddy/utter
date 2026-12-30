@@ -1,0 +1,387 @@
+namespace utter_core
+
+priv fn retention_from_code(code: u8) -> Option<utter_state.HistoryRetention> {
+    match code {
+        0u8 => .Some(.Forever),
+        1u8 => .Some(.ThirtyDays),
+        2u8 => .Some(.SevenDays),
+        3u8 => .Some(.Off),
+        _ => .None,
+    }
+}
+
+priv fn pipeline_phase_to_code(phase: utter_state.PipelinePhase) -> u8 {
+    match phase {
+        .Idle => 0u8,
+        .Recording => 1u8,
+        .Transcribing => 2u8,
+        .Cleaning => 3u8,
+        .Inserting => 4u8,
+        .Error => 5u8,
+    }
+}
+
+priv enum ReservationOpOutcome {
+    Ok,
+    InvalidInput,
+    ErrMsg(str),
+}
+
+priv enum EvictionOpOutcome {
+    Ok(Vec<u8>),
+    InvalidInput,
+    ErrMsg(str),
+}
+
+@export("utter_state_normalize_api_key")
+pub fn state_normalize_api_key(
+    raw: [u8],
+    mut out: [u8],
+    mut out_handle: u64,
+    mut out_status: i32,
+) -> i64 {
+    let .Some(raw_s) = decode_utf8(raw) else {
+        return write_empty(STATUS_ERR_INVALID_INPUT, mut out_handle, mut out_status)
+    }
+    let normalized: str = utter_state.normalize_api_key(raw_s)
+    write_result(normalized, STATUS_OK, mut out, mut out_handle, mut out_status)
+}
+
+@export("utter_state_retention_cutoff")
+pub fn state_retention_cutoff(
+    retention_code: u8,
+    now_epoch_s: f64,
+    mut out_cutoff: f64,
+) -> bool {
+    let .Some(retention) = retention_from_code(retention_code) else {
+        out_cutoff = 0.0
+        return false
+    }
+    match retention.cutoff_epoch_seconds(now_epoch_s) {
+        .Some(cutoff) => {
+            out_cutoff = cutoff
+            true
+        }
+        .None => {
+            out_cutoff = 0.0
+            false
+        }
+    }
+}
+
+@export("utter_state_reservations_new")
+pub fn state_reservations_new() -> u64 {
+    match std.hot.try_box_new_shared(utter_state.LocaleReservationTracker.new()) {
+        .Ok(h) => h,
+        .Err(_) => 0u64,
+    }
+}
+
+@export("utter_state_reservations_free")
+pub fn state_reservations_free(handle: u64) -> bool {
+    std.hot.try_box_drop<utter_state.LocaleReservationTracker>(handle)
+}
+
+@export("utter_state_reservations_begin_using")
+pub fn state_reservations_begin_using(
+    handle: u64,
+    bcp47: [u8],
+    mut out_err: [u8],
+    mut out_handle: u64,
+    mut out_status: i32,
+) -> i64 {
+    let res: Option<ReservationOpOutcome> = std.hot.try_with_box_mut<utter_state.LocaleReservationTracker, ReservationOpOutcome>(handle) { mut t =>
+        match decode_utf8(bcp47) {
+            .None => .InvalidInput,
+            .Some(key_s) => match t.begin_using(key_s) {
+                .Ok(()) => .Ok,
+                .Err(msg) => .ErrMsg(move msg),
+            },
+        }
+    }
+    match res {
+        .None => write_empty(STATUS_ERR_INVALID_HANDLE, mut out_handle, mut out_status),
+        .Some(.InvalidInput) => write_empty(STATUS_ERR_INVALID_INPUT, mut out_handle, mut out_status),
+        .Some(.Ok) => write_empty(STATUS_OK, mut out_handle, mut out_status),
+        .Some(.ErrMsg(msg)) => write_result(msg, STATUS_ERR_MESSAGE, mut out_err, mut out_handle, mut out_status),
+    }
+}
+
+@export("utter_state_reservations_end_using")
+pub fn state_reservations_end_using(handle: u64, bcp47: [u8]) -> bool {
+    let .Some(key_s) = decode_utf8(bcp47) else {
+        return false
+    }
+    let res: Option<()> = std.hot.try_with_box_mut<utter_state.LocaleReservationTracker, ()>(handle) { mut t =>
+        t.end_using(key_s)
+    }
+    res is .Some(_)
+}
+
+@export("utter_state_reservations_begin_install")
+pub fn state_reservations_begin_install(
+    handle: u64,
+    mut out_err: [u8],
+    mut out_handle: u64,
+    mut out_status: i32,
+) -> i64 {
+    let res: Option<Result<(), str>> = std.hot.try_with_box_mut<utter_state.LocaleReservationTracker, Result<(), str>>(handle) { mut t =>
+        t.begin_install()
+    }
+    match res {
+        .None => write_empty(STATUS_ERR_INVALID_HANDLE, mut out_handle, mut out_status),
+        .Some(.Ok(())) => write_empty(STATUS_OK, mut out_handle, mut out_status),
+        .Some(.Err(msg)) => write_result(msg, STATUS_ERR_MESSAGE, mut out_err, mut out_handle, mut out_status),
+    }
+}
+
+@export("utter_state_reservations_end_install")
+pub fn state_reservations_end_install(handle: u64) -> bool {
+    let res: Option<()> = std.hot.try_with_box_mut<utter_state.LocaleReservationTracker, ()>(handle) { mut t =>
+        t.end_install()
+    }
+    res is .Some(_)
+}
+
+@export("utter_state_reservations_mark_releasing")
+pub fn state_reservations_mark_releasing(handle: u64, bcp47: [u8]) -> bool {
+    let .Some(key_s) = decode_utf8(bcp47) else {
+        return false
+    }
+    let res: Option<()> = std.hot.try_with_box_mut<utter_state.LocaleReservationTracker, ()>(handle) { mut t =>
+        t.mark_releasing(key_s)
+    }
+    res is .Some(_)
+}
+
+@export("utter_state_reservations_unmark_releasing")
+pub fn state_reservations_unmark_releasing(handle: u64, bcp47: [u8]) -> bool {
+    let .Some(key_s) = decode_utf8(bcp47) else {
+        return false
+    }
+    let res: Option<()> = std.hot.try_with_box_mut<utter_state.LocaleReservationTracker, ()>(handle) { mut t =>
+        t.unmark_releasing(key_s)
+    }
+    res is .Some(_)
+}
+
+@export("utter_state_reservations_select_evictions")
+pub fn state_reservations_select_evictions(
+    handle: u64,
+    encoded_reserved: [u8],
+    target_bcp47: [u8],
+    max_reserved: u64,
+    mut out: [u8],
+    mut out_handle: u64,
+    mut out_status: i32,
+) -> i64 {
+    let res: Option<EvictionOpOutcome> = std.hot.try_with_box<utter_state.LocaleReservationTracker, EvictionOpOutcome>(handle) { t =>
+        match decode_str_list(encoded_reserved) {
+            .None => .InvalidInput,
+            .Some(reserved) => match decode_utf8(target_bcp47) {
+                .None => .InvalidInput,
+                .Some(target) => match t.select_eviction_candidates(reserved, target, max_reserved) {
+                    .Ok(candidates) => .Ok(encode_str_list(candidates)),
+                    .Err(msg) => .ErrMsg(move msg),
+                },
+            },
+        }
+    }
+    match move res {
+        .None => write_empty(STATUS_ERR_INVALID_HANDLE, mut out_handle, mut out_status),
+        .Some(.InvalidInput) => write_empty(STATUS_ERR_INVALID_INPUT, mut out_handle, mut out_status),
+        .Some(.Ok(encoded)) => write_vec_result(move encoded, STATUS_OK, mut out, mut out_handle, mut out_status),
+        .Some(.ErrMsg(msg)) => write_result(msg, STATUS_ERR_MESSAGE, mut out, mut out_handle, mut out_status),
+    }
+}
+
+@export("utter_state_pipeline_new")
+pub fn state_pipeline_new() -> u64 {
+    match std.hot.try_box_new_shared(utter_state.PipelineCoreState.new()) {
+        .Ok(h) => h,
+        .Err(_) => 0u64,
+    }
+}
+
+@export("utter_state_pipeline_free")
+pub fn state_pipeline_free(handle: u64) -> bool {
+    std.hot.try_box_drop<utter_state.PipelineCoreState>(handle)
+}
+
+@export("utter_state_pipeline_phase")
+pub fn state_pipeline_phase(handle: u64) -> u8 {
+    let res: Option<u8> = std.hot.try_with_box<utter_state.PipelineCoreState, u8>(handle) { s =>
+        pipeline_phase_to_code(s.phase)
+    }
+    match res {
+        .Some(code) => code,
+        .None => 0u8,
+    }
+}
+
+@export("utter_state_pipeline_can_start")
+pub fn state_pipeline_can_start(handle: u64) -> bool {
+    let res: Option<bool> = std.hot.try_with_box<utter_state.PipelineCoreState, bool>(handle) { s => s.can_start() }
+    match res {
+        .Some(v) => v,
+        .None => false,
+    }
+}
+
+@export("utter_state_pipeline_has_cancelable_work")
+pub fn state_pipeline_has_cancelable_work(handle: u64) -> bool {
+    let res: Option<bool> = std.hot.try_with_box<utter_state.PipelineCoreState, bool>(handle) { s => s.has_cancelable_work() }
+    match res {
+        .Some(v) => v,
+        .None => false,
+    }
+}
+
+@export("utter_state_pipeline_is_current")
+pub fn state_pipeline_is_current(handle: u64, gen: u64) -> bool {
+    let res: Option<bool> = std.hot.try_with_box<utter_state.PipelineCoreState, bool>(handle) { s => s.is_current(gen) }
+    match res {
+        .Some(v) => v,
+        .None => false,
+    }
+}
+
+@export("utter_state_pipeline_generation")
+pub fn state_pipeline_generation(handle: u64) -> u64 {
+    let res: Option<u64> = std.hot.try_with_box<utter_state.PipelineCoreState, u64>(handle) { s => s.generation }
+    match res {
+        .Some(v) => v,
+        .None => 0u64,
+    }
+}
+
+@export("utter_state_pipeline_start_recording")
+pub fn state_pipeline_start_recording(handle: u64) -> u64 {
+    let res: Option<Option<u64>> = std.hot.try_with_box_mut<utter_state.PipelineCoreState, Option<u64>>(handle) { mut s =>
+        s.start_recording()
+    }
+    match res {
+        .Some(.Some(gen)) => gen,
+        .Some(.None) | .None => 0u64,
+    }
+}
+
+@export("utter_state_pipeline_begin_transcribing")
+pub fn state_pipeline_begin_transcribing(handle: u64, gen: u64) -> bool {
+    let res: Option<bool> = std.hot.try_with_box_mut<utter_state.PipelineCoreState, bool>(handle) { mut s =>
+        s.begin_transcribing(gen)
+    }
+    match res {
+        .Some(v) => v,
+        .None => false,
+    }
+}
+
+@export("utter_state_pipeline_begin_cleaning")
+pub fn state_pipeline_begin_cleaning(handle: u64, gen: u64) -> bool {
+    let res: Option<bool> = std.hot.try_with_box_mut<utter_state.PipelineCoreState, bool>(handle) { mut s =>
+        s.begin_cleaning(gen)
+    }
+    match res {
+        .Some(v) => v,
+        .None => false,
+    }
+}
+
+@export("utter_state_pipeline_begin_inserting")
+pub fn state_pipeline_begin_inserting(handle: u64, gen: u64, transcript: [u8]) -> bool {
+    let .Some(transcript_s) = decode_utf8(transcript) else {
+        return false
+    }
+    let res: Option<bool> = std.hot.try_with_box_mut<utter_state.PipelineCoreState, bool>(handle) { mut s =>
+        s.begin_inserting(gen, transcript_s)
+    }
+    match res {
+        .Some(v) => v,
+        .None => false,
+    }
+}
+
+@export("utter_state_pipeline_mark_committed")
+pub fn state_pipeline_mark_committed(handle: u64, gen: u64) -> bool {
+    let res: Option<()> = std.hot.try_with_box_mut<utter_state.PipelineCoreState, ()>(handle) { mut s =>
+        s.mark_committed(gen)
+    }
+    res is .Some(_)
+}
+
+@export("utter_state_pipeline_finish_insertion")
+pub fn state_pipeline_finish_insertion(handle: u64, gen: u64) -> bool {
+    let res: Option<bool> = std.hot.try_with_box_mut<utter_state.PipelineCoreState, bool>(handle) { mut s =>
+        s.finish_insertion(gen)
+    }
+    match res {
+        .Some(v) => v,
+        .None => false,
+    }
+}
+
+@export("utter_state_pipeline_cancel")
+pub fn state_pipeline_cancel(handle: u64) -> bool {
+    let res: Option<bool> = std.hot.try_with_box_mut<utter_state.PipelineCoreState, bool>(handle) { mut s =>
+        s.cancel()
+    }
+    match res {
+        .Some(v) => v,
+        .None => false,
+    }
+}
+
+@export("utter_state_pipeline_fail")
+pub fn state_pipeline_fail(handle: u64, message: [u8]) -> bool {
+    let .Some(msg_s) = decode_utf8(message) else {
+        return false
+    }
+    let res: Option<()> = std.hot.try_with_box_mut<utter_state.PipelineCoreState, ()>(handle) { mut s =>
+        s.fail(msg_s)
+    }
+    res is .Some(_)
+}
+
+@export("utter_state_pipeline_fail_if_current")
+pub fn state_pipeline_fail_if_current(handle: u64, gen: u64, message: [u8]) -> bool {
+    let .Some(msg_s) = decode_utf8(message) else {
+        return false
+    }
+    let res: Option<bool> = std.hot.try_with_box_mut<utter_state.PipelineCoreState, bool>(handle) { mut s =>
+        s.fail_if_current(gen, msg_s)
+    }
+    match res {
+        .Some(v) => v,
+        .None => false,
+    }
+}
+
+@export("utter_state_pipeline_dismiss_error")
+pub fn state_pipeline_dismiss_error(handle: u64) -> bool {
+    let res: Option<()> = std.hot.try_with_box_mut<utter_state.PipelineCoreState, ()>(handle) { mut s =>
+        s.dismiss_error()
+    }
+    res is .Some(_)
+}
+
+@export("utter_state_pipeline_begin_shutdown")
+pub fn state_pipeline_begin_shutdown(handle: u64) -> bool {
+    let res: Option<()> = std.hot.try_with_box_mut<utter_state.PipelineCoreState, ()>(handle) { mut s =>
+        s.begin_shutdown()
+    }
+    res is .Some(_)
+}
+
+@export("utter_state_format_latency")
+pub fn state_format_latency(
+    stt_s: f64,
+    cleanup_s: f64,
+    total_s: f64,
+    mut out: [u8],
+    mut out_handle: u64,
+    mut out_status: i32,
+) -> i64 {
+    let label: str = utter_state.format_latency_label(stt_s, cleanup_s, total_s)
+    write_result(label, STATUS_OK, mut out, mut out_handle, mut out_status)
+}

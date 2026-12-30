@@ -1,0 +1,200 @@
+namespace utter_core
+
+pub fn tone_from_code(code: u8) -> Option<utter_cleanup.TonePreset> {
+    match code {
+        0u8 => .Some(.Casual),
+        1u8 => .Some(.Formal),
+        2u8 => .Some(.Code),
+        3u8 => .Some(.Neutral),
+        _ => .None,
+    }
+}
+
+pub fn tone_to_code(tone: utter_cleanup.TonePreset) -> u8 {
+    match tone {
+        .Casual => 0u8,
+        .Formal => 1u8,
+        .Code => 2u8,
+        .Neutral => 3u8,
+    }
+}
+
+@export("utter_cleanup_resolve_tone")
+pub fn cleanup_resolve_tone(
+    has_bundle_id: bool,
+    bundle_id: [u8],
+    encoded_overrides: [u8],
+) -> u8 {
+    let bundle_opt: Option<str> = if has_bundle_id {
+        decode_utf8(bundle_id)
+    } else {
+        .None
+    }
+    let overrides: Vec<utter_cleanup.ToneOverride> = match decode_tone_overrides(encoded_overrides) {
+        .Some(v) => move v,
+        .None => Vec.new<utter_cleanup.ToneOverride>(),
+    }
+    tone_to_code(utter_cleanup.resolve_tone(bundle_opt, overrides))
+}
+
+@export("utter_cleanup_tone_instructions")
+pub fn cleanup_tone_instructions(
+    tone_code: u8,
+    mut out: [u8],
+    mut out_handle: u64,
+    mut out_status: i32,
+) -> i64 {
+    let .Some(tone) = tone_from_code(tone_code) else {
+        return write_empty(STATUS_ERR_INVALID_INPUT, mut out_handle, mut out_status)
+    }
+    write_result(tone.instructions(), STATUS_OK, mut out, mut out_handle, mut out_status)
+}
+
+@export("utter_cleanup_system_prompt")
+pub fn cleanup_system_prompt(
+    tone_code: u8,
+    mut out: [u8],
+    mut out_handle: u64,
+    mut out_status: i32,
+) -> i64 {
+    let .Some(tone) = tone_from_code(tone_code) else {
+        return write_empty(STATUS_ERR_INVALID_INPUT, mut out_handle, mut out_status)
+    }
+    let prompt: str = utter_cleanup.build_system_prompt(tone)
+    write_result(prompt, STATUS_OK, mut out, mut out_handle, mut out_status)
+}
+
+@export("utter_cleanup_prompt_prefix")
+pub fn cleanup_prompt_prefix(
+    encoded_hints: [u8],
+    mut out: [u8],
+    mut out_handle: u64,
+    mut out_status: i32,
+) -> i64 {
+    let .Some(hints) = decode_str_list(encoded_hints) else {
+        return write_empty(STATUS_ERR_INVALID_INPUT, mut out_handle, mut out_status)
+    }
+    let prefix: str = utter_cleanup.build_prompt_prefix(hints)
+    write_result(prefix, STATUS_OK, mut out, mut out_handle, mut out_status)
+}
+
+@export("utter_cleanup_user_prompt")
+pub fn cleanup_user_prompt(
+    transcript: [u8],
+    encoded_hints: [u8],
+    mut out: [u8],
+    mut out_handle: u64,
+    mut out_status: i32,
+) -> i64 {
+    let .Some(transcript_s) = decode_utf8(transcript) else {
+        return write_empty(STATUS_ERR_INVALID_INPUT, mut out_handle, mut out_status)
+    }
+    let .Some(hints) = decode_str_list(encoded_hints) else {
+        return write_empty(STATUS_ERR_INVALID_INPUT, mut out_handle, mut out_status)
+    }
+    let prompt: str = utter_cleanup.build_user_prompt(transcript_s, hints)
+    write_result(prompt, STATUS_OK, mut out, mut out_handle, mut out_status)
+}
+
+@export("utter_cleanup_sanitize_output")
+pub fn cleanup_sanitize_output(
+    text: [u8],
+    mut out: [u8],
+    mut out_handle: u64,
+    mut out_status: i32,
+) -> i64 {
+    let .Some(text_s) = decode_utf8(text) else {
+        return write_empty(STATUS_ERR_INVALID_INPUT, mut out_handle, mut out_status)
+    }
+    let sanitized: str = utter_cleanup.sanitize_cleanup_output(text_s)
+    write_result(sanitized, STATUS_OK, mut out, mut out_handle, mut out_status)
+}
+
+@export("utter_cleanup_contains_non_latin")
+pub fn cleanup_contains_non_latin(text: [u8]) -> bool {
+    let .Some(text_s) = decode_utf8(text) else {
+        return false
+    }
+    utter_cleanup.contains_non_latin_script(text_s)
+}
+
+@export("utter_cleanup_has_non_ascii_word_scalar")
+pub fn cleanup_has_non_ascii_word_scalar(text: [u8]) -> bool {
+    let .Some(text_s) = decode_utf8(text) else {
+        return false
+    }
+    utter_cleanup.has_non_ascii_word_scalar(text_s)
+}
+
+@export("utter_cleanup_extract_language_probe")
+pub fn cleanup_extract_language_probe(
+    text: [u8],
+    mut out: [u8],
+    mut out_handle: u64,
+    mut out_status: i32,
+) -> i64 {
+    let .Some(text_s) = decode_utf8(text) else {
+        return write_empty(STATUS_ERR_INVALID_INPUT, mut out_handle, mut out_status)
+    }
+    match utter_cleanup.extract_language_probe_words(text_s) {
+        .Some(probe) => write_result(probe, STATUS_OK, mut out, mut out_handle, mut out_status),
+        .None => write_empty(STATUS_NONE, mut out_handle, mut out_status),
+    }
+}
+
+@export("utter_cleanup_should_skip_short")
+pub fn cleanup_should_skip_short(text: [u8], tone_code: u8, needs_translation: bool) -> bool {
+    let .Some(text_s) = decode_utf8(text) else {
+        return false
+    }
+    let .Some(tone) = tone_from_code(tone_code) else {
+        return false
+    }
+    utter_cleanup.should_skip_as_short_transcript(text_s, tone, needs_translation)
+}
+
+@export("utter_cleanup_is_reasoning_model")
+pub fn cleanup_is_reasoning_model(raw_id: [u8]) -> bool {
+    let .Some(id_s) = decode_utf8(raw_id) else {
+        return false
+    }
+    utter_cleanup.is_reasoning_model_id(id_s)
+}
+
+@export("utter_cleanup_is_slow_model")
+pub fn cleanup_is_slow_model(
+    id: [u8],
+    name: [u8],
+    reasoning_mandatory: bool,
+    reasoning_default_enabled: bool,
+    supports_reasoning_param: bool,
+) -> bool {
+    let .Some(id_s) = decode_utf8(id) else {
+        return false
+    }
+    let .Some(name_s) = decode_utf8(name) else {
+        return false
+    }
+    utter_cleanup.is_slow_cleanup_model(
+        id_s,
+        name_s,
+        reasoning_mandatory,
+        reasoning_default_enabled,
+        supports_reasoning_param,
+    )
+}
+
+@export("utter_cleanup_model_picker_label")
+pub fn cleanup_model_picker_label(
+    name: [u8],
+    is_slow: bool,
+    mut out: [u8],
+    mut out_handle: u64,
+    mut out_status: i32,
+) -> i64 {
+    let .Some(name_s) = decode_utf8(name) else {
+        return write_empty(STATUS_ERR_INVALID_INPUT, mut out_handle, mut out_status)
+    }
+    let label: str = utter_cleanup.cleanup_model_picker_label(name_s, is_slow)
+    write_result(label, STATUS_OK, mut out, mut out_handle, mut out_status)
+}

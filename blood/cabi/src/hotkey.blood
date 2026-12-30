@@ -1,0 +1,108 @@
+namespace utter_core
+
+priv fn hotkey_input_from_code(code: u8) -> Option<utter_hotkey.HotkeyInput> {
+    match code {
+        0u8 => .Some(.Down),
+        1u8 => .Some(.Up),
+        2u8 => .Some(.Tick),
+        3u8 => .Some(.Escape),
+        4u8 => .Some(.Chord),
+        _ => .None,
+    }
+}
+
+priv fn hotkey_preset_from_code(code: u8) -> Option<utter_hotkey.HotkeyPreset> {
+    match code {
+        0u8 => .Some(.RightOption),
+        1u8 => .Some(.RightCommand),
+        2u8 => .Some(.Fn),
+        3u8 => .Some(.ControlOption),
+        _ => .None,
+    }
+}
+
+@export("utter_hotkey_new")
+pub fn hotkey_new() -> u64 {
+    match std.hot.try_box_new_shared(utter_hotkey.HotkeyGesture.new()) {
+        .Ok(h) => h,
+        .Err(_) => 0u64,
+    }
+}
+
+@export("utter_hotkey_free")
+pub fn hotkey_free(handle: u64) -> bool {
+    std.hot.try_box_drop<utter_hotkey.HotkeyGesture>(handle)
+}
+
+@export("utter_hotkey_reset")
+pub fn hotkey_reset(handle: u64) -> bool {
+    let res: Option<()> = std.hot.try_with_box_mut<utter_hotkey.HotkeyGesture, ()>(handle) { mut g =>
+        g = utter_hotkey.HotkeyGesture.new()
+    }
+    res is .Some(_)
+}
+
+@export("utter_hotkey_is_recording")
+pub fn hotkey_is_recording(handle: u64) -> bool {
+    let res: Option<bool> = std.hot.try_with_box<utter_hotkey.HotkeyGesture, bool>(handle) { g => g.is_recording }
+    match res {
+        .Some(v) => v,
+        .None => false,
+    }
+}
+
+@export("utter_hotkey_is_locked")
+pub fn hotkey_is_locked(handle: u64) -> bool {
+    let res: Option<bool> = std.hot.try_with_box<utter_hotkey.HotkeyGesture, bool>(handle) { g => g.is_locked }
+    match res {
+        .Some(v) => v,
+        .None => false,
+    }
+}
+
+@export("utter_hotkey_remaining_hold_delay")
+pub fn hotkey_remaining_hold_delay(handle: u64, time: f64, mut out_delay: f64) -> bool {
+    let res: Option<Option<f64>> = std.hot.try_with_box<utter_hotkey.HotkeyGesture, Option<f64>>(handle) { g =>
+        g.remaining_hold_delay(time)
+    }
+    match res {
+        .Some(.Some(delay)) => {
+            out_delay = delay
+            true
+        }
+        .Some(.None) | .None => {
+            out_delay = 0.0
+            false
+        }
+    }
+}
+
+@export("utter_hotkey_handle")
+pub fn hotkey_handle(handle: u64, input_code: u8, time: f64) -> u8 {
+    let .Some(input) = hotkey_input_from_code(input_code) else {
+        return 0u8
+    }
+    let res: Option<Option<utter_hotkey.HotkeyAction>> = std.hot.try_with_box_mut<utter_hotkey.HotkeyGesture, Option<utter_hotkey.HotkeyAction>>(handle) { mut g =>
+        g.handle_one(input, time)
+    }
+    match res {
+        .Some(.Some(.Start)) => 1u8,
+        .Some(.Some(.Stop)) => 2u8,
+        .Some(.Some(.Cancel)) => 3u8,
+        .Some(.None) | .None => 0u8,
+    }
+}
+
+@export("utter_hotkey_preset_title")
+pub fn hotkey_preset_title(
+    preset_code: u8,
+    mut out: [u8],
+    mut out_handle: u64,
+    mut out_status: i32,
+) -> i64 {
+    let .Some(preset) = hotkey_preset_from_code(preset_code) else {
+        return write_empty(STATUS_ERR_INVALID_INPUT, mut out_handle, mut out_status)
+    }
+    let title: str = preset.title()
+    write_result(title, STATUS_OK, mut out, mut out_handle, mut out_status)
+}
