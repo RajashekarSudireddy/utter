@@ -5,6 +5,7 @@ set -euo pipefail
 
 root_dir=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/utter-install-test.XXXXXX")
+work=$(cd "$work" && pwd -P)
 trap 'chmod -R u+w "$work" 2>/dev/null || true; rm -rf "$work"' EXIT
 
 # 1. Verify CLI flag parsing (--help, unknown option, default reset, --no-reset).
@@ -214,3 +215,169 @@ for reset_mode in true false; do
   fi
   printf 'PASS: post-install reset_permissions=%s\n' "$reset_mode"
 done
+
+# 5. Verify Blood toolchain preflight and pre-Xcode build-blood-core.sh invocation
+#    using a stubbed toolchain environment.
+build_section=$(awk '
+  /^fail\(\) \{/ {copy=1}
+  /^# Quit any running Utter/ {exit}
+  copy {print}
+' "$root_dir/install.sh")
+[[ -n "$build_section" ]]
+
+stub_bin="$work/stub-bin"
+fake_repo="$work/fake-repo"
+mkdir -p "$stub_bin" "$fake_repo/scripts" "$fake_repo/Utter/Core"
+
+cat > "$stub_bin/uname" <<'EOF'
+#!/bin/bash
+case "${1:-}" in
+  -s) printf 'Darwin\n' ;;
+  -m) printf 'arm64\n' ;;
+  *) printf 'Darwin\n' ;;
+esac
+EOF
+cat > "$stub_bin/sw_vers" <<'EOF'
+#!/bin/bash
+printf '26.0\n'
+EOF
+cat > "$stub_bin/xcrun" <<'EOF'
+#!/bin/bash
+printf '26.0\n'
+EOF
+cat > "$stub_bin/xcodegen" <<'EOF'
+#!/bin/bash
+printf 'xcodegen\n' >> "$STUB_LOG"
+EOF
+cat > "$stub_bin/xcodebuild" <<'EOF'
+#!/bin/bash
+if [[ "${1:-}" == "-version" ]]; then
+  printf 'Xcode 26.0\nBuild version 17A000\n'
+  exit 0
+fi
+printf 'xcodebuild %s\n' "$*" >> "$STUB_LOG"
+mkdir -p "$HOME/Library/Caches/utter-build/Build/Products/Release/Utter.app"
+EOF
+cat > "$stub_bin/xattr" <<'EOF'
+#!/bin/bash
+printf 'xattr %s\n' "$*" >> "$STUB_LOG"
+EOF
+cat > "$stub_bin/codesign" <<'EOF'
+#!/bin/bash
+printf 'codesign %s\n' "$*" >> "$STUB_LOG"
+EOF
+cat > "$stub_bin/lsregister" <<'EOF'
+#!/bin/bash
+printf 'lsregister %s\n' "$*" >> "$STUB_LOG"
+EOF
+cat > "$fake_repo/scripts/build-blood-core.sh" <<'EOF'
+#!/bin/bash
+printf 'build-blood-core.sh %s\n' "$*" >> "$STUB_LOG"
+if [[ -n "${STUB_PATH_LOG:-}" ]]; then
+  printf '%s\n' "$PATH" > "$STUB_PATH_LOG"
+fi
+if [[ "${STUB_BLOOD_FAIL:-false}" == true ]]; then
+  printf 'Utter Blood build: simulated compilation failure\n' >&2
+  exit 1
+fi
+EOF
+chmod +x "$stub_bin"/* "$fake_repo/scripts/build-blood-core.sh"
+
+lsreg_path='/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister'
+{
+  printf '#!/bin/bash\nset -euo pipefail\n'
+  printf '%s\n' "${build_section//$lsreg_path/$stub_bin/lsregister}"
+} > "$fake_repo/install-build.sh"
+chmod +x "$fake_repo/install-build.sh"
+
+# 5a. Missing blood compiler fails cleanly with actionable install hint before building.
+missing_home="$work/build-missing-blood/home"
+missing_log="$work/build-missing-blood/cmd.log"
+mkdir -p "$missing_home"
+: > "$missing_log"
+set +e
+missing_out=$(env -i PATH="$stub_bin:/usr/bin:/bin" HOME="$missing_home" STUB_LOG="$missing_log" \
+  /bin/bash "$fake_repo/install-build.sh" 2>&1)
+missing_rc=$?
+set -e
+[[ "$missing_rc" -ne 0 ]]
+grep -q 'curl -fsSL https://blood-lang.org/install.sh | sh' <<< "$missing_out"
+[[ ! -s "$missing_log" ]]
+echo 'PASS: missing blood compiler fails clearly before build'
+
+# 5b. Invalid UTTER_BLOOD_BIN fails cleanly even if ~/.blood/bin/blood exists.
+invalid_home="$work/build-invalid-bin/home"
+invalid_log="$work/build-invalid-bin/cmd.log"
+mkdir -p "$invalid_home/.blood/bin"
+printf '#!/bin/bash\nexit 0\n' > "$invalid_home/.blood/bin/blood"
+chmod +x "$invalid_home/.blood/bin/blood"
+: > "$invalid_log"
+set +e
+invalid_out=$(env -i PATH="$stub_bin:/usr/bin:/bin" HOME="$invalid_home" \
+  UTTER_BLOOD_BIN="$work/no-such-blood" STUB_LOG="$invalid_log" \
+  /bin/bash "$fake_repo/install-build.sh" 2>&1)
+invalid_rc=$?
+set -e
+[[ "$invalid_rc" -ne 0 ]]
+grep -q 'curl -fsSL https://blood-lang.org/install.sh | sh' <<< "$invalid_out"
+[[ ! -s "$invalid_log" ]]
+echo 'PASS: invalid UTTER_BLOOD_BIN fails clearly before build'
+
+# 5c. ~/.blood/bin is added to PATH and build-blood-core.sh runs before xcodegen and xcodebuild.
+home_blood="$work/build-home-blood/home"
+home_log="$work/build-home-blood/cmd.log"
+home_path_log="$work/build-home-blood/path.log"
+mkdir -p "$home_blood/.blood/bin"
+printf '#!/bin/bash\nexit 0\n' > "$home_blood/.blood/bin/blood"
+chmod +x "$home_blood/.blood/bin/blood"
+: > "$home_log"
+env -i PATH="$stub_bin:/usr/bin:/bin" HOME="$home_blood" \
+  STUB_LOG="$home_log" STUB_PATH_LOG="$home_path_log" \
+  /bin/bash "$fake_repo/install-build.sh" >/dev/null
+
+grep -q "$home_blood/.blood/bin" "$home_path_log"
+[[ "$(sed -n '1p' "$home_log")" == "build-blood-core.sh --release --out-dir $home_blood/Library/Caches/utter-blood/release --header-out $fake_repo/Utter/Core/UtterCore.h" ]]
+[[ "$(sed -n '2p' "$home_log")" == "xcodegen" ]]
+grep -q '^xcodebuild -project Utter.xcodeproj -scheme Utter -configuration Release .* build$' <<< "$(sed -n '3p' "$home_log")"
+[[ "$(sed -n '4p' "$home_log")" == "xattr -cr $home_blood/Library/Caches/utter-build/Build/Products/Release/Utter.app" ]]
+[[ "$(sed -n '5p' "$home_log")" == "codesign --verify --deep --strict $home_blood/Library/Caches/utter-build/Build/Products/Release/Utter.app" ]]
+[[ "$(sed -n '6p' "$home_log")" == "lsregister -u $home_blood/Library/Caches/utter-build/Build/Products/Release/Utter.app" ]]
+echo 'PASS: ~/.blood/bin PATH discovery and build-blood-core.sh pre-Xcode ordering'
+
+# 5d. UTTER_BLOOD_BIN and UTTER_BLOOD_OUT_DIR overrides work without blood on PATH.
+override_home="$work/build-overrides/home"
+override_log="$work/build-overrides/cmd.log"
+custom_blood="$work/build-overrides/custom-blood"
+custom_out="$work/build-overrides/custom-blood-out"
+mkdir -p "$override_home"
+printf '#!/bin/bash\nexit 0\n' > "$custom_blood"
+chmod +x "$custom_blood"
+: > "$override_log"
+env -i PATH="$stub_bin:/usr/bin:/bin" HOME="$override_home" \
+  UTTER_BLOOD_BIN="$custom_blood" UTTER_BLOOD_OUT_DIR="$custom_out" \
+  STUB_LOG="$override_log" \
+  /bin/bash "$fake_repo/install-build.sh" >/dev/null
+
+[[ "$(sed -n '1p' "$override_log")" == "build-blood-core.sh --release --out-dir $custom_out --header-out $fake_repo/Utter/Core/UtterCore.h" ]]
+[[ "$(sed -n '2p' "$override_log")" == "xcodegen" ]]
+grep -q "LIBRARY_SEARCH_PATHS=$custom_out" <<< "$(sed -n '3p' "$override_log")"
+echo 'PASS: UTTER_BLOOD_BIN and UTTER_BLOOD_OUT_DIR overrides'
+
+# 5e. Blood core build failure stops immediately before xcodegen and xcodebuild.
+fail_home="$work/build-blood-fail/home"
+fail_log="$work/build-blood-fail/cmd.log"
+mkdir -p "$fail_home/.blood/bin"
+printf '#!/bin/bash\nexit 0\n' > "$fail_home/.blood/bin/blood"
+chmod +x "$fail_home/.blood/bin/blood"
+: > "$fail_log"
+set +e
+env -i PATH="$stub_bin:/usr/bin:/bin" HOME="$fail_home" \
+  STUB_BLOOD_FAIL=true STUB_LOG="$fail_log" \
+  /bin/bash "$fake_repo/install-build.sh" >/dev/null 2>&1
+blood_fail_rc=$?
+set -e
+[[ "$blood_fail_rc" -ne 0 ]]
+grep -q '^build-blood-core.sh ' "$fail_log"
+if grep -q '^xcodegen$' "$fail_log"; then exit 1; fi
+if grep -q '^xcodebuild ' "$fail_log"; then exit 1; fi
+echo 'PASS: build-blood-core.sh failure stops before xcodegen and xcodebuild'

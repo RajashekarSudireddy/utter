@@ -15,6 +15,7 @@ concurrency:
 
 env:
   HOMEBREW_NO_AUTO_UPDATE: '1'
+  BLOOD_VERSION: '0.0.28'
 
 jobs:
   release:
@@ -37,6 +38,16 @@ jobs:
           fi
           shellcheck install.sh scripts/*.sh
           bash scripts/test-install.sh
+      - name: Install Blood toolchain
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.blood/bin:$PATH"
+          blood --version
+      - name: Verify Blood core and build static library
+        run: |
+          (cd blood && blood check && blood test --release)
+          scripts/build-blood-core.sh --release --header-out Utter/Core/UtterCore.h
       - name: Select Xcode and require macOS 26 SDK
         run: scripts/select-ci-xcode.sh
       - name: Install XcodeGen

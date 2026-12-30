@@ -14,6 +14,7 @@ concurrency:
 
 env:
   HOMEBREW_NO_AUTO_UPDATE: '1'
+  BLOOD_VERSION: '0.0.28'
 
 jobs:
   build-and-test:
@@ -29,6 +30,17 @@ jobs:
           shellcheck install.sh scripts/*.sh
       - name: Check installer script
         run: bash scripts/test-install.sh
+      - name: Install Blood toolchain
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.blood/bin:$PATH"
+          blood --version
+      - name: Check, test, and lint Blood core
+        run: |
+          cd blood && blood check && blood test --release && blood lint
+      - name: Test Blood core staticlib build script
+        run: bash scripts/test-blood-build.sh
       - name: Select Xcode and require macOS 26 SDK
         id: xcode
         run: scripts/select-ci-xcode.sh
@@ -37,13 +49,17 @@ jobs:
           if ! command -v xcodegen >/dev/null 2>&1; then
             brew install xcodegen
           fi
-      - name: Cache derived data outside the checkout
+      - name: Cache derived data and Blood core outside the checkout
         uses: actions/cache@v4
         with:
-          path: ~/Library/Caches/utter-build
-          key: utter-ci-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.xcode-build }}-${{ hashFiles('project.yml', 'Config.xcconfig', '.github/workflows/ci.yml') }}
+          path: |
+            ~/Library/Caches/utter-build
+            ~/Library/Caches/utter-blood
+          key: utter-ci-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.xcode-build }}-${{ env.BLOOD_VERSION }}-${{ hashFiles('project.yml', 'Config.xcconfig', 'blood/workspace.blood', 'scripts/build-blood-core.sh', '.github/workflows/ci.yml') }}
           restore-keys: |
-            utter-ci-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.xcode-build }}-
+            utter-ci-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.xcode-build }}-${{ env.BLOOD_VERSION }}-
+      - name: Build Blood core static library
+        run: scripts/build-blood-core.sh --release --header-out Utter/Core/UtterCore.h
       - name: Generate project
         run: xcodegen
       - name: Build Debug

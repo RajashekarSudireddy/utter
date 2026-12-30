@@ -3,15 +3,16 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Build and install Utter from source (macOS 26+, Apple Silicon, full Xcode).
+Build and install Utter from source (macOS 26+, Apple Silicon, full Xcode, Blood).
 
 Usage: ./install.sh [--no-reset] [--help]
   --no-reset  Keep existing Accessibility and Input Monitoring permissions.
   --help      Show this help without building or installing anything.
 
-Builds Release in ~/Library/Caches/utter-build, replaces /Applications/Utter.app,
-and opens Utter. By default, resets stale privacy permissions because each
-ad-hoc signed update can change the signature macOS uses to identify Utter.
+Builds the Blood core in ~/Library/Caches/utter-blood/release and Release app in
+~/Library/Caches/utter-build, replaces /Applications/Utter.app, and opens Utter.
+By default, resets stale privacy permissions because each ad-hoc signed update
+can change the signature macOS uses to identify Utter.
 EOF
 }
 
@@ -32,6 +33,21 @@ xcodebuild -version || fail 'Install full Xcode 26 or newer, open it once, then 
 sdk_version=$(xcrun --sdk macosx --show-sdk-version)
 [[ "${sdk_version%%.*}" -ge 26 ]] || fail 'The selected Xcode must include the macOS 26 SDK or newer.'
 
+if [[ -d "$HOME/.blood/bin" ]]; then
+  case ":${PATH:-}:" in
+    *":$HOME/.blood/bin:"*) ;;
+    *) export PATH="$HOME/.blood/bin${PATH:+:$PATH}" ;;
+  esac
+fi
+
+if [[ -n "${UTTER_BLOOD_BIN:-}" ]]; then
+  if [[ ! -x "$UTTER_BLOOD_BIN" || -d "$UTTER_BLOOD_BIN" ]] && ! { [[ "$UTTER_BLOOD_BIN" != */* ]] && command -v "$UTTER_BLOOD_BIN" >/dev/null 2>&1; }; then
+    fail "UTTER_BLOOD_BIN ($UTTER_BLOOD_BIN) is not an executable Blood compiler. Install Blood with: curl -fsSL https://blood-lang.org/install.sh | sh (or unset UTTER_BLOOD_BIN)."
+  fi
+elif ! command -v blood >/dev/null 2>&1; then
+  fail 'Blood compiler is missing. Install it with: curl -fsSL https://blood-lang.org/install.sh | sh, then rerun ./install.sh.'
+fi
+
 if ! command -v xcodegen >/dev/null 2>&1; then
   if ! command -v brew >/dev/null 2>&1; then
     fail 'XcodeGen is missing. Install Homebrew yourself from https://brew.sh, then run brew install xcodegen and rerun ./install.sh.'
@@ -42,14 +58,34 @@ fi
 
 repo_dir=$(cd "$(dirname "$0")" && pwd)
 derived_data="$HOME/Library/Caches/utter-build"
+blood_out_dir="${UTTER_BLOOD_OUT_DIR:-$HOME/Library/Caches/utter-blood/release}"
+if [[ -n "${UTTER_BLOOD_BIN:-}" && "$UTTER_BLOOD_BIN" == */* && "$UTTER_BLOOD_BIN" != /* ]]; then
+  export UTTER_BLOOD_BIN="$PWD/$UTTER_BLOOD_BIN"
+fi
+if [[ "$blood_out_dir" != /* ]]; then
+  blood_out_dir="$PWD/$blood_out_dir"
+  if [[ -n "${UTTER_BLOOD_OUT_DIR:-}" ]]; then
+    export UTTER_BLOOD_OUT_DIR="$blood_out_dir"
+  fi
+fi
 lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 cd "$repo_dir"
+printf 'Building Utter Blood core (Release) in %s…\n' "$blood_out_dir"
+"$repo_dir/scripts/build-blood-core.sh" --release \
+  --out-dir "$blood_out_dir" \
+  --header-out "$repo_dir/Utter/Core/UtterCore.h"
 printf 'Generating the Xcode project…\n'
 xcodegen
 printf 'Building Utter Release (ad-hoc signed) in %s…\n' "$derived_data"
-xcodebuild -project Utter.xcodeproj -scheme Utter -configuration Release \
-  -destination 'platform=macOS,arch=arm64' -derivedDataPath "$derived_data" \
-  CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= build
+xcodebuild_args=(
+  -project Utter.xcodeproj -scheme Utter -configuration Release
+  -destination 'platform=macOS,arch=arm64' -derivedDataPath "$derived_data"
+  CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM=
+)
+if [[ -n "${UTTER_BLOOD_OUT_DIR:-}" ]]; then
+  xcodebuild_args+=("LIBRARY_SEARCH_PATHS=$blood_out_dir")
+fi
+xcodebuild "${xcodebuild_args[@]}" build
 product="$derived_data/Build/Products/Release/Utter.app"
 xattr -cr "$product"
 codesign --verify --deep --strict "$product"
