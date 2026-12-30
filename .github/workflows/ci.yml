@@ -35,6 +35,10 @@ jobs:
           curl -fsSL https://blood-lang.org/install.sh | sh
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
           export PATH="$HOME/.blood/bin:$PATH"
+          if ! blood --version | grep -q "^blood ${BLOOD_VERSION} "; then
+            blood toolchain install "$BLOOD_VERSION"
+            blood toolchain default "$BLOOD_VERSION"
+          fi
           blood --version
       - name: Check, test, and lint Blood core
         run: |
