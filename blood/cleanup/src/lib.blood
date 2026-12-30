@@ -1,1 +1,82 @@
 namespace utter_cleanup
+
+@derive(Copy, Eq, Show)
+pub enum TonePreset {
+    Casual,
+    Formal,
+    Code,
+    Neutral,
+}
+
+pub fn TonePreset.raw_value(t: TonePreset) -> str {
+    match t {
+        .Casual => "casual",
+        .Formal => "formal",
+        .Code => "code",
+        .Neutral => "neutral",
+    }
+}
+
+pub fn TonePreset.from_raw(s: str) -> Option<TonePreset> {
+    match s {
+        "casual" => .Some(.Casual),
+        "formal" => .Some(.Formal),
+        "code" => .Some(.Code),
+        "neutral" => .Some(.Neutral),
+        _ => .None,
+    }
+}
+
+pub fn TonePreset.title(t: TonePreset) -> str {
+    match t {
+        .Casual => "Casual",
+        .Formal => "Formal",
+        .Code => "Code",
+        .Neutral => "Neutral",
+    }
+}
+
+pub fn TonePreset.instructions(t: TonePreset) -> str {
+    match t {
+        .Casual => "Use a casual, conversational tone after removing fillers and resolving self-corrections. Preserve contractions. Do not add slang, emoji, greetings, or sign-offs.",
+        .Formal => "Use a formal, professional tone with correct grammar and punctuation. Keep the original wording wherever possible. Do not add greetings, sign-offs, or elaborate language.",
+        .Code => "Preserve identifiers, code terms, paths, flags, symbols, and their exact case. Do not autocapitalize sentences in terminals or commands. Do not add an ending period to single-line commands. Do not wrap code in Markdown fences. Edit surrounding prose only; never change code syntax.",
+        .Neutral => "Use a neutral tone with natural grammar and punctuation. Keep the speaker's wording and level of formality.",
+    }
+}
+
+@derive(Eq, Show)
+pub struct ToneOverride {
+    pub bundle_id: str,
+    pub preset: TonePreset,
+}
+
+pub fn resolve_tone(bundle_id: Option<str>, overrides: [ToneOverride]) -> TonePreset {
+    let .Some(id) = bundle_id else {
+        return .Neutral
+    }
+    for entry in overrides {
+        if entry.bundle_id == id {
+            return entry.preset
+        }
+    }
+    match id {
+        "com.tinyspeck.slackmacgap"
+        | "com.apple.MobileSMS"
+        | "com.hnc.Discord"
+        | "net.whatsapp.WhatsApp"
+        | "ru.keepcoder.Telegram"
+        | "org.telegram.desktop" => .Casual,
+        "com.apple.mail" | "com.microsoft.Outlook" => .Formal,
+        "com.apple.dt.Xcode"
+        | "com.microsoft.VSCode"
+        | "com.microsoft.VSCodeInsiders"
+        | "com.todesktop.230313mzl4w4u92"
+        | "com.apple.Terminal"
+        | "com.googlecode.iterm2"
+        | "com.mitchellh.ghostty"
+        | "dev.warp.Warp-Stable"
+        | "dev.warp.Warp" => .Code,
+        _ => if id.starts_with("com.jetbrains.") { .Code } else { .Neutral },
+    }
+}
