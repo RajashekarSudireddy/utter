@@ -23,8 +23,8 @@ private struct SendablePCMBuffer: @unchecked Sendable {
 
 /// The tap and stop barrier share one queue, so the file is closed before upload.
 final class AudioWriter: @unchecked Sendable {
-    private static let levelThrottleInterval: TimeInterval = 0.05 // ~20 Hz max UI updates
-    private static let levelMinimumDelta: Float = 0.015
+    private static let levelThrottleInterval: TimeInterval = 0.033 // ~30 Hz for fluid waveform reactivity
+    private static let levelMinimumDelta: Float = 0.008
 
     let queue = DispatchQueue(label: "com.rajashekar.utter.audio", qos: .userInitiated)
     let url: URL
