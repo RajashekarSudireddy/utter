@@ -1,0 +1,361 @@
+namespace utter_cleanup
+
+@derive(Copy, Eq, Show)
+pub enum CleanupStatus {
+    Ok,
+    TimedOut,
+    Failed,
+    ShortTranscript,
+    MissingKey,
+    Disabled,
+}
+
+pub fn CleanupStatus.raw_value(s: CleanupStatus) -> str {
+    match s {
+        .Ok => "ok",
+        .TimedOut => "skipped (timed out)",
+        .Failed => "skipped (error)",
+        .ShortTranscript => "skipped (3 words or fewer)",
+        .MissingKey => "skipped (no API key)",
+        .Disabled => "skipped (disabled)",
+    }
+}
+
+pub fn CleanupStatus.from_raw(s: str) -> Option<CleanupStatus> {
+    match s {
+        "ok" => .Some(.Ok),
+        "skipped (timed out)" => .Some(.TimedOut),
+        "skipped (error)" => .Some(.Failed),
+        "skipped (3 words or fewer)" => .Some(.ShortTranscript),
+        "skipped (no API key)" => .Some(.MissingKey),
+        "skipped (disabled)" => .Some(.Disabled),
+        _ => .None,
+    }
+}
+
+pub fn CleanupStatus.label(s: CleanupStatus) -> str {
+    match s {
+        .Ok => "Cleanup completed",
+        .TimedOut => "Cleanup skipped (timed out)",
+        .Failed => "Cleanup skipped (error)",
+        .ShortTranscript => "Cleanup skipped (3 words or fewer)",
+        .MissingKey => "Cleanup skipped (no API key)",
+        .Disabled => "Cleanup skipped (disabled)",
+    }
+}
+
+pub fn CleanupStatus.fallback_notice(s: CleanupStatus) -> Option<str> {
+    match s {
+        .TimedOut => .Some("Cleanup skipped (timed out). Pasted raw text."),
+        .Failed => .Some("Cleanup skipped (error). Pasted raw text."),
+        .Ok | .ShortTranscript | .MissingKey | .Disabled => .None,
+    }
+}
+
+priv fn is_word_scalar_non_ascii(c: std.text.Char) -> bool {
+    if std.text.is_alphabetic(c) {
+        return true
+    }
+    match std.text.mark_kind(c) {
+        .Some(.Nonspacing) | .Some(.SpacingCombining) => true,
+        .Some(.Enclosing) | .None => false,
+    }
+}
+
+pub fn contains_non_latin_script(raw: str) -> bool {
+    if std.text.is_ascii(raw) {
+        return false
+    }
+    for c in raw.chars() {
+        let u: u32 = c
+        if u < 0x80u32 {
+            continue
+        }
+        if !is_word_scalar_non_ascii(c) {
+            continue
+        }
+        // Latin-1 Supplement, Latin Extended-A/B, and Latin Extended Additional.
+        if (u >= 0x00C0u32 && u <= 0x024Fu32) || (u >= 0x1E00u32 && u <= 0x1EFFu32) {
+            continue
+        }
+        return true
+    }
+    false
+}
+
+pub fn has_non_ascii_word_scalar(raw: str) -> bool {
+    if std.text.is_ascii(raw) {
+        return false
+    }
+    for c in raw.chars() {
+        let u: u32 = c
+        if u < 0x80u32 {
+            continue
+        }
+        if is_word_scalar_non_ascii(c) {
+            return true
+        }
+    }
+    false
+}
+
+// Sorted inclusive (lo << 32 | hi) ranges matching macOS CharacterSet.punctuationCharacters
+// (Unicode General_Category P*) for code points >= 0x80.
+priv const NON_ASCII_PUNCT_RANGES: [u64; 190] = [
+    0x0000_00A1_0000_00A1u64, 0x0000_00A7_0000_00A7u64, 0x0000_00AB_0000_00ABu64,
+    0x0000_00B6_0000_00B7u64, 0x0000_00BB_0000_00BBu64, 0x0000_00BF_0000_00BFu64,
+    0x0000_037E_0000_037Eu64, 0x0000_0387_0000_0387u64, 0x0000_055A_0000_055Fu64,
+    0x0000_0589_0000_058Au64, 0x0000_05BE_0000_05BEu64, 0x0000_05C0_0000_05C0u64,
+    0x0000_05C3_0000_05C3u64, 0x0000_05C6_0000_05C6u64, 0x0000_05F3_0000_05F4u64,
+    0x0000_0609_0000_060Au64, 0x0000_060C_0000_060Du64, 0x0000_061B_0000_061Bu64,
+    0x0000_061D_0000_061Fu64, 0x0000_066A_0000_066Du64, 0x0000_06D4_0000_06D4u64,
+    0x0000_0700_0000_070Du64, 0x0000_07F7_0000_07F9u64, 0x0000_0830_0000_083Eu64,
+    0x0000_085E_0000_085Eu64, 0x0000_0964_0000_0965u64, 0x0000_0970_0000_0970u64,
+    0x0000_09FD_0000_09FDu64, 0x0000_0A76_0000_0A76u64, 0x0000_0AF0_0000_0AF0u64,
+    0x0000_0C77_0000_0C77u64, 0x0000_0C84_0000_0C84u64, 0x0000_0DF4_0000_0DF4u64,
+    0x0000_0E4F_0000_0E4Fu64, 0x0000_0E5A_0000_0E5Bu64, 0x0000_0F04_0000_0F12u64,
+    0x0000_0F14_0000_0F14u64, 0x0000_0F3A_0000_0F3Du64, 0x0000_0F85_0000_0F85u64,
+    0x0000_0FD0_0000_0FD4u64, 0x0000_0FD9_0000_0FDAu64, 0x0000_104A_0000_104Fu64,
+    0x0000_10FB_0000_10FBu64, 0x0000_1360_0000_1368u64, 0x0000_1400_0000_1400u64,
+    0x0000_166E_0000_166Eu64, 0x0000_169B_0000_169Cu64, 0x0000_16EB_0000_16EDu64,
+    0x0000_1735_0000_1736u64, 0x0000_17D4_0000_17D6u64, 0x0000_17D8_0000_17DAu64,
+    0x0000_1800_0000_180Au64, 0x0000_1944_0000_1945u64, 0x0000_1A1E_0000_1A1Fu64,
+    0x0000_1AA0_0000_1AA6u64, 0x0000_1AA8_0000_1AADu64, 0x0000_1B4E_0000_1B4Fu64,
+    0x0000_1B5A_0000_1B60u64, 0x0000_1B7D_0000_1B7Fu64, 0x0000_1BFC_0000_1BFFu64,
+    0x0000_1C3B_0000_1C3Fu64, 0x0000_1C7E_0000_1C7Fu64, 0x0000_1CC0_0000_1CC7u64,
+    0x0000_1CD3_0000_1CD3u64, 0x0000_2010_0000_2027u64, 0x0000_2030_0000_2043u64,
+    0x0000_2045_0000_2051u64, 0x0000_2053_0000_205Eu64, 0x0000_207D_0000_207Eu64,
+    0x0000_208D_0000_208Eu64, 0x0000_2308_0000_230Bu64, 0x0000_2329_0000_232Au64,
+    0x0000_2768_0000_2775u64, 0x0000_27C5_0000_27C6u64, 0x0000_27E6_0000_27EFu64,
+    0x0000_2983_0000_2998u64, 0x0000_29D8_0000_29DBu64, 0x0000_29FC_0000_29FDu64,
+    0x0000_2CF9_0000_2CFCu64, 0x0000_2CFE_0000_2CFFu64, 0x0000_2D70_0000_2D70u64,
+    0x0000_2E00_0000_2E2Eu64, 0x0000_2E30_0000_2E4Fu64, 0x0000_2E52_0000_2E5Du64,
+    0x0000_3001_0000_3003u64, 0x0000_3008_0000_3011u64, 0x0000_3014_0000_301Fu64,
+    0x0000_3030_0000_3030u64, 0x0000_303D_0000_303Du64, 0x0000_30A0_0000_30A0u64,
+    0x0000_30FB_0000_30FBu64, 0x0000_A4FE_0000_A4FFu64, 0x0000_A60D_0000_A60Fu64,
+    0x0000_A673_0000_A673u64, 0x0000_A67E_0000_A67Eu64, 0x0000_A6F2_0000_A6F7u64,
+    0x0000_A874_0000_A877u64, 0x0000_A8CE_0000_A8CFu64, 0x0000_A8F8_0000_A8FAu64,
+    0x0000_A8FC_0000_A8FCu64, 0x0000_A92E_0000_A92Fu64, 0x0000_A95F_0000_A95Fu64,
+    0x0000_A9C1_0000_A9CDu64, 0x0000_A9DE_0000_A9DFu64, 0x0000_AA5C_0000_AA5Fu64,
+    0x0000_AADE_0000_AADFu64, 0x0000_AAF0_0000_AAF1u64, 0x0000_ABEB_0000_ABEBu64,
+    0x0000_FD3E_0000_FD3Fu64, 0x0000_FE10_0000_FE19u64, 0x0000_FE30_0000_FE52u64,
+    0x0000_FE54_0000_FE61u64, 0x0000_FE63_0000_FE63u64, 0x0000_FE68_0000_FE68u64,
+    0x0000_FE6A_0000_FE6Bu64, 0x0000_FF01_0000_FF03u64, 0x0000_FF05_0000_FF0Au64,
+    0x0000_FF0C_0000_FF0Fu64, 0x0000_FF1A_0000_FF1Bu64, 0x0000_FF1F_0000_FF20u64,
+    0x0000_FF3B_0000_FF3Du64, 0x0000_FF3F_0000_FF3Fu64, 0x0000_FF5B_0000_FF5Bu64,
+    0x0000_FF5D_0000_FF5Du64, 0x0000_FF5F_0000_FF65u64, 0x0001_0100_0001_0102u64,
+    0x0001_039F_0001_039Fu64, 0x0001_03D0_0001_03D0u64, 0x0001_056F_0001_056Fu64,
+    0x0001_0857_0001_0857u64, 0x0001_091F_0001_091Fu64, 0x0001_093F_0001_093Fu64,
+    0x0001_0A50_0001_0A58u64, 0x0001_0A7F_0001_0A7Fu64, 0x0001_0AF0_0001_0AF6u64,
+    0x0001_0B39_0001_0B3Fu64, 0x0001_0B99_0001_0B9Cu64, 0x0001_0D6E_0001_0D6Eu64,
+    0x0001_0EAD_0001_0EADu64, 0x0001_0ED0_0001_0ED0u64, 0x0001_0F55_0001_0F59u64,
+    0x0001_0F86_0001_0F89u64, 0x0001_1047_0001_104Du64, 0x0001_10BB_0001_10BCu64,
+    0x0001_10BE_0001_10C1u64, 0x0001_1140_0001_1143u64, 0x0001_1174_0001_1175u64,
+    0x0001_11C5_0001_11C8u64, 0x0001_11CD_0001_11CDu64, 0x0001_11DB_0001_11DBu64,
+    0x0001_11DD_0001_11DFu64, 0x0001_1238_0001_123Du64, 0x0001_12A9_0001_12A9u64,
+    0x0001_13D4_0001_13D5u64, 0x0001_13D7_0001_13D8u64, 0x0001_144B_0001_144Fu64,
+    0x0001_145A_0001_145Bu64, 0x0001_145D_0001_145Du64, 0x0001_14C6_0001_14C6u64,
+    0x0001_15C1_0001_15D7u64, 0x0001_1641_0001_1643u64, 0x0001_1660_0001_166Cu64,
+    0x0001_16B9_0001_16B9u64, 0x0001_173C_0001_173Eu64, 0x0001_183B_0001_183Bu64,
+    0x0001_1944_0001_1946u64, 0x0001_19E2_0001_19E2u64, 0x0001_1A3F_0001_1A46u64,
+    0x0001_1A9A_0001_1A9Cu64, 0x0001_1A9E_0001_1AA2u64, 0x0001_1B00_0001_1B09u64,
+    0x0001_1BE1_0001_1BE1u64, 0x0001_1C41_0001_1C45u64, 0x0001_1C70_0001_1C71u64,
+    0x0001_1EF7_0001_1EF8u64, 0x0001_1F43_0001_1F4Fu64, 0x0001_1FFF_0001_1FFFu64,
+    0x0001_2470_0001_2474u64, 0x0001_2FF1_0001_2FF2u64, 0x0001_6A6E_0001_6A6Fu64,
+    0x0001_6AF5_0001_6AF5u64, 0x0001_6B37_0001_6B3Bu64, 0x0001_6B44_0001_6B44u64,
+    0x0001_6D6D_0001_6D6Fu64, 0x0001_6E97_0001_6E9Au64, 0x0001_6FE2_0001_6FE2u64,
+    0x0001_BC9F_0001_BC9Fu64, 0x0001_DA87_0001_DA8Bu64, 0x0001_E5FF_0001_E5FFu64,
+    0x0001_E95E_0001_E95Fu64,
+]
+
+priv fn is_punctuation(c: std.text.Char) -> bool {
+    let u: u32 = c
+    if u < 0x80u32 {
+        return (u >= 33u32 && u <= 35u32)
+            || (u >= 37u32 && u <= 42u32)
+            || (u >= 44u32 && u <= 47u32)
+            || (u >= 58u32 && u <= 59u32)
+            || (u >= 63u32 && u <= 64u32)
+            || (u >= 91u32 && u <= 93u32)
+            || u == 95u32
+            || u == 123u32
+            || u == 125u32
+    }
+    let lo: u64 = 0u64
+    let hi: u64 = 190u64
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2u64
+        let packed = NON_ASCII_PUNCT_RANGES[mid]
+        let range_lo = (packed >> 32u64).to_u32()
+        let range_hi = (packed & 0xFFFF_FFFFu64).to_u32()
+        if u < range_lo {
+            hi = mid
+        } else if u > range_hi {
+            lo = mid + 1u64
+        } else {
+            return true
+        }
+    }
+    false
+}
+
+priv fn is_filler_word(word: str) -> bool {
+    match word {
+        "um" | "uh" | "erm" | "er" | "ah" | "hmm" => true,
+        _ => false,
+    }
+}
+
+pub fn extract_language_probe_words(raw: str) -> Option<str> {
+    let len = raw.len()
+    let i: u64 = 0u64
+    let count: u64 = 0u64
+    let out = std.text.Builder.new()
+    while i < len {
+        // Skip Unicode whitespace.
+        while i < len {
+            let d = std.text.decode_char(raw, i)
+            if !std.text.is_whitespace(d.c) {
+                break
+            }
+            i += d.len
+        }
+        if i >= len {
+            break
+        }
+        let tok_start = i
+        while i < len {
+            let d = std.text.decode_char(raw, i)
+            if std.text.is_whitespace(d.c) {
+                break
+            }
+            i += d.len
+        }
+        let tok_end = i
+        // Trim leading and trailing Unicode punctuation from this token.
+        let w_start = tok_start
+        while w_start < tok_end {
+            let d = std.text.decode_char(raw, w_start)
+            if !is_punctuation(d.c) {
+                break
+            }
+            w_start += d.len
+        }
+        let w_end = tok_end
+        while w_end > w_start {
+            let prev = std.text.char_start_before(raw, w_end)
+            let d = std.text.decode_char(raw, prev)
+            if !is_punctuation(d.c) {
+                break
+            }
+            w_end = prev
+        }
+        if w_start >= w_end {
+            continue
+        }
+        let word = std.text.lower(raw[w_start..w_end])
+        if word.is_empty() || is_filler_word(word) {
+            continue
+        }
+        if count > 0u64 {
+            out.push_byte(' ')
+        }
+        out.push_str(word)
+        count += 1u64
+        if count >= 40u64 {
+            break
+        }
+    }
+    if count < 2u64 {
+        return .None
+    }
+    .Some(std.text.Builder.finish(move out))
+}
+
+pub fn should_skip_as_short_transcript(raw: str, tone: TonePreset, needs_translation: bool) -> bool {
+    if tone == .Code || needs_translation {
+        return false
+    }
+    let word_count: u64 = 0u64
+    let in_word = false
+    for c in raw.chars() {
+        if std.text.is_whitespace(c) {
+            in_word = false
+        } else if !in_word {
+            in_word = true
+            word_count += 1u64
+            if word_count > 3u64 {
+                return false
+            }
+        }
+    }
+    true
+}
+
+priv fn is_recommended_cleanup_model_id(lower_id: str) -> bool {
+    match lower_id {
+        "google/gemini-2.5-flash-lite"
+        | "openai/gpt-4.1-nano"
+        | "anthropic/claude-haiku-4.5" => true,
+        _ => false,
+    }
+}
+
+pub fn is_reasoning_model_id(raw_id: str) -> bool {
+    let (start, end) = trim_ws_and_newlines_bounds(raw_id)
+    let id = std.text.lower(raw_id[start..end])
+    if is_recommended_cleanup_model_id(id) {
+        return false
+    }
+    let model_start = try {
+        let slash = id.rfind("/")?
+        slash + 1u64
+    } catch {
+        NotFound => 0u64,
+    }
+    let model: view str = id[model_start..id.len()]
+    id.contains("reasoning")
+        || id.contains("thinking")
+        || id.contains("deepseek-r1")
+        || id.contains("qwq")
+        || model == "o1"
+        || model.starts_with("o1-")
+        || model == "o3"
+        || model.starts_with("o3-")
+        || model == "o4"
+        || model.starts_with("o4-")
+}
+
+pub fn is_slow_cleanup_model(
+    id: str,
+    name: str,
+    reasoning_mandatory: bool,
+    reasoning_default_enabled: bool,
+    supports_reasoning_param: bool,
+) -> bool {
+    let lower_id = std.text.lower(id)
+    if lower_id == "openrouter/free" || lower_id.ends_with(":free") {
+        return true
+    }
+    // These measured fast choices support disabling optional reasoning in our request.
+    if is_recommended_cleanup_model_id(lower_id) {
+        return false
+    }
+    if reasoning_mandatory
+        || reasoning_default_enabled
+        || supports_reasoning_param
+        || is_reasoning_model_id(lower_id)
+    {
+        return true
+    }
+    let lower_name = std.text.lower(name)
+    lower_name.contains("reasoning") || lower_name.contains("thinking")
+}
+
+pub fn cleanup_model_picker_label(name: str, is_slow: bool) -> str {
+    if is_slow {
+        "$name — slow, not recommended for dictation"
+    } else {
+        name.clone()
+    }
+}
