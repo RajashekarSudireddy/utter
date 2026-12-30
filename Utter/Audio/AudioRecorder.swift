@@ -179,9 +179,8 @@ final class AudioWriter: @unchecked Sendable {
         guard now - lastLevelReportTime >= Self.levelThrottleInterval else { return }
         let count = Int(buffer.frameLength)
         guard count > 0, let samples = buffer.floatChannelData?[0] else { return }
-        var rms: Float = 0
-        vDSP_rmsqv(samples, 1, &rms, vDSP_Length(count))
-        let level = min(1, rms * 6)
+        UtterCoreBridge.ensureThread()
+        let level = utter_audio_meter_level_f32(samples, count)
         guard abs(level - lastReportedLevel) >= Self.levelMinimumDelta else { return }
         lastLevelReportTime = now
         lastReportedLevel = level
