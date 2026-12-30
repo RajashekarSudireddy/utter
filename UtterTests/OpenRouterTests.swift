@@ -18,15 +18,28 @@ struct OpenRouterTests {
         #expect(body["model"] as? String == "openai/gpt-4o-mini-transcribe")
         let provider = try #require(body["provider"] as? [String: Any])
         let options = try #require(provider["options"] as? [String: [String: String]])
-        #expect(options["openai"]?["prompt"] == "Expected vocabulary: Utter, SwiftData")
+        #expect(options["openai"]?["prompt"] == OpenRouterRequestBuilder.englishPrompt + " Expected vocabulary: Utter, SwiftData")
         #expect(body["prompt"] == nil)
         #expect(body["language"] == nil)
     }
-    @Test func absentHintsAreOmitted() throws {
+    @Test func absentHintsAreOmittedForUnsupportedProviderAndSentAsEnglishPromptForOpenAI() throws {
         let request = try OpenRouterRequestBuilder.transcription(audio: Data(), format: "wav", model: "other/model", key: "key", hints: nil)
         let data = try #require(request.httpBody)
         let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
         #expect(body["provider"] == nil)
+
+        let openAIRequest = try OpenRouterRequestBuilder.transcription(
+            audio: Data(),
+            format: "wav",
+            model: "openai/gpt-4o-mini-transcribe",
+            key: "key",
+            hints: nil
+        )
+        let openAIData = try #require(openAIRequest.httpBody)
+        let openAIBody = try #require(JSONSerialization.jsonObject(with: openAIData) as? [String: Any])
+        let provider = try #require(openAIBody["provider"] as? [String: Any])
+        let options = try #require(provider["options"] as? [String: [String: String]])
+        #expect(options["openai"]?["prompt"] == OpenRouterRequestBuilder.englishPrompt)
     }
     @Test func languageIsSentAlongsideProviderHintsWithoutUnsupportedRouting() throws {
         let request = try OpenRouterRequestBuilder.transcription(audio: Data(), format: "wav",
@@ -55,7 +68,7 @@ struct OpenRouterTests {
         #expect(body["language"] as? String == "en")
         let provider = try #require(body["provider"] as? [String: Any])
         let options = try #require(provider["options"] as? [String: [String: String]])
-        #expect(options["openai"]?["prompt"] == "Expected vocabulary: Utter")
+        #expect(options["openai"]?["prompt"] == OpenRouterRequestBuilder.englishPrompt + " Expected vocabulary: Utter")
     }
     @Test func noKeyOrModelHasActionablePermanentError() {
         do {

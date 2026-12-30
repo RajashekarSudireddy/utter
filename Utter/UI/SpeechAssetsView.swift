@@ -4,6 +4,8 @@ import SwiftUI
 struct SpeechAssetsView: View {
     let assets: SpeechAssetSettings
     let language: String
+    var isWindowOpen: () -> Bool = { true }
+
     var body: some View {
         let isReady: Bool = {
             if case .ready = assets.availability { return true }
@@ -37,6 +39,7 @@ struct SpeechAssetsView: View {
         }
         .task(id: language) { await assets.refresh(language: language) }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            guard isWindowOpen() else { return }
             Task { await assets.refresh(language: language) }
         }
     }

@@ -1,4 +1,5 @@
 import Foundation
+import NaturalLanguage
 import Observation
 import os
 
@@ -38,6 +39,20 @@ struct DictationCompleted: Equatable, Sendable {
     var latency: DictationLatency? = nil
 }
 
+private final class SharedLanguageRecognizer: @unchecked Sendable {
+    static let shared = SharedLanguageRecognizer()
+    private let lock = OSAllocatedUnfairLock()
+    private let recognizer = NLLanguageRecognizer()
+
+    func hypotheses(for text: String) -> [NLLanguage: Double] {
+        lock.withLock {
+            recognizer.reset()
+            recognizer.processString(text)
+            return recognizer.languageHypotheses(withMaximum: 3)
+        }
+    }
+}
+
 @MainActor @Observable final class DictationPipeline {
     enum State: Equatable {
         case idle, recording, transcribing, cleaning, inserting, error(String)
@@ -71,6 +86,7 @@ struct DictationCompleted: Equatable, Sendable {
     private let tonePreset: (DictationContext) -> TonePreset
     private static let latencyLogger = Logger(subsystem: "com.rajashekar.utter", category: "latency")
     private static let cleanupLogger = Logger(subsystem: "com.rajashekar.utter", category: "cleanup")
+    private nonisolated static let fillerWords: Set<String> = ["um", "uh", "erm", "er", "ah", "hmm"]
     private var context: DictationContext?
     private var work: [UUID: Task<Void, Never>] = [:]
     private var limit: Task<Void, Never>?
@@ -111,44 +127,67 @@ struct DictationCompleted: Equatable, Sendable {
         }
     }
 
-    static func shouldSkipAsShortTranscript(_ raw: String, tone: TonePreset) -> Bool {
-        if tone == .code { return false }
-        let words = raw.split(whereSeparator: { $0.isWhitespace })
-        guard words.count <= 3 else { return false }
-        if raw.unicodeScalars.contains(where: Self.isCJKOrThaiScalar) {
-            let nonWhitespaceScalars = raw.unicodeScalars.reduce(into: 0) { count, scalar in
-                if !CharacterSet.whitespacesAndNewlines.contains(scalar) && !scalar.properties.isWhitespace {
-                    count += 1
-                }
+    nonisolated static func containsNonLatinScript(_ raw: String) -> Bool {
+        // Pure-ASCII fast path avoids UnicodeScalar decoding on typical English text.
+        if !raw.utf8.contains(where: { $0 >= 0x80 }) { return false }
+        return raw.unicodeScalars.contains { scalar in
+            if scalar.isASCII { return false }
+            guard scalar.properties.isAlphabetic
+                || scalar.properties.generalCategory == .nonspacingMark
+                || scalar.properties.generalCategory == .spacingMark else {
+                return false
             }
-            return nonWhitespaceScalars <= 4
+            // Latin-1 Supplement, Latin Extended-A/B, and Latin Extended Additional.
+            if (0x00C0...0x024F).contains(scalar.value) || (0x1E00...0x1EFF).contains(scalar.value) {
+                return false
+            }
+            return true
         }
-        return true
     }
 
-    private static func isCJKOrThaiScalar(_ scalar: UnicodeScalar) -> Bool {
-        switch scalar.value {
-        case 0x0E00...0x0E7F,   // Thai
-             0x1100...0x11FF,   // Hangul Jamo
-             0x3040...0x309F,   // Hiragana
-             0x30A0...0x30FF,   // Katakana
-             0x3100...0x312F,   // Bopomofo
-             0x3130...0x318F,   // Hangul Compatibility Jamo
-             0x31A0...0x31BF,   // Bopomofo Extended
-             0x31F0...0x31FF,   // Katakana Phonetic Extensions
-             0x3400...0x4DBF,   // CJK Extension A
-             0x4E00...0x9FFF,   // CJK Unified Ideographs
-             0xA960...0xA97F,   // Hangul Jamo Extended-A
-             0xAC00...0xD7AF,   // Hangul Syllables
-             0xD7B0...0xD7FF,   // Hangul Jamo Extended-B
-             0xF900...0xFAFF,   // CJK Compatibility Ideographs
-             0xFF66...0xFF9F,   // Halfwidth Katakana
-             0x20000...0x2FA1F, // CJK Extensions B–F, I & Supplement
-             0x30000...0x323AF: // CJK Extensions G–H
-            return true
-        default:
-            return false
+    nonisolated static func requiresEnglishTranslation(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        // Single pass for any non-ASCII alphabetic or combining-mark scalar (covers both non-Latin scripts and accented Latin).
+        if trimmed.utf8.contains(where: { $0 >= 0x80 }) {
+            let hasNonASCIIWordScalar = trimmed.unicodeScalars.contains { scalar in
+                guard !scalar.isASCII else { return false }
+                if scalar.properties.isAlphabetic { return true }
+                let category = scalar.properties.generalCategory
+                return category == .nonspacingMark || category == .spacingMark
+            }
+            if hasNonASCIIWordScalar { return true }
         }
+        var filteredWords: [String] = []
+        filteredWords.reserveCapacity(16)
+        for token in trimmed.split(whereSeparator: \.isWhitespace) {
+            let word = token.trimmingCharacters(in: .punctuationCharacters).lowercased()
+            if !word.isEmpty && !fillerWords.contains(word) {
+                filteredWords.append(word)
+                if filteredWords.count >= 40 { break }
+            }
+        }
+        guard filteredWords.count >= 2 else { return false }
+        let hypotheses = SharedLanguageRecognizer.shared.hypotheses(for: filteredWords.joined(separator: " "))
+        if let (lang, score) = hypotheses.max(by: { $0.value < $1.value }),
+           lang != .english,
+           lang != .undetermined,
+           score >= 0.30,
+           (hypotheses[.english] ?? 0) < 0.22 {
+            return true
+        }
+        return false
+    }
+
+    static func shouldSkipAsShortTranscript(_ raw: String, tone: TonePreset, needsTranslation: Bool? = nil) -> Bool {
+        if tone == .code { return false }
+        if needsTranslation ?? requiresEnglishTranslation(raw) { return false }
+        var wordCount = 0
+        for _ in raw.split(whereSeparator: \.isWhitespace) {
+            wordCount += 1
+            if wordCount > 3 { return false }
+        }
+        return true
     }
 
     func start(hints: [String] = []) {
@@ -160,7 +199,7 @@ struct DictationCompleted: Equatable, Sendable {
             try recorder.start()
             generation = UUID(); committedGeneration = nil; context = app; state = .recording
             transcription.prewarm()
-            if cleanupEnabled() { cleanup.prewarm() }
+            if cleanupEnabled() { cleanup.prewarm(context: app) }
             limit = Task { [weak self, maxDuration] in
                 do { try await Task.sleep(for: maxDuration) } catch { return }
                 self?.stop()
@@ -200,8 +239,16 @@ struct DictationCompleted: Equatable, Sendable {
                 var cleaned = raw
                 var cleanupStatus: CleanupStatus = .ok
                 var cleanupDuration: TimeInterval = 0
-                let shortTranscript = Self.shouldSkipAsShortTranscript(raw, tone: tonePreset(context))
-                if shortTranscript || !cleanupEnabled() {
+                let isCleanupActive = cleanupEnabled()
+                let needsTranslation = Self.requiresEnglishTranslation(raw)
+                var cleanupContext = context
+                cleanupContext.needsEnglishTranslation = needsTranslation
+                let shortTranscript = !needsTranslation && Self.shouldSkipAsShortTranscript(
+                    raw,
+                    tone: tonePreset(context),
+                    needsTranslation: false
+                )
+                if (shortTranscript || !isCleanupActive) && !needsTranslation {
                     cleanupStatus = shortTranscript ? .shortTranscript : .disabled
                     cleaned = postprocess(raw)
                     if cleaned.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { cleaned = raw }
@@ -209,10 +256,13 @@ struct DictationCompleted: Equatable, Sendable {
                     state = .cleaning
                     let cleanupStartedAt = now()
                     do {
-                        let prepared = try await cleanup.clean(raw, context: context)
+                        let prepared = try await cleanup.clean(raw, context: cleanupContext)
                         guard isCurrent(token) else { return }
                         guard !prepared.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                             throw UtterError.message("The prepared transcript was empty.")
+                        }
+                        if !isCleanupActive && prepared == raw {
+                            cleanupStatus = .disabled
                         }
                         let result = postprocess(prepared)
                         guard !result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -221,7 +271,9 @@ struct DictationCompleted: Equatable, Sendable {
                         cleaned = result
                     } catch {
                         guard isCurrent(token) else { return }
-                        if error is MissingCleanupKeyError {
+                        if !isCleanupActive, error is MissingCleanupKeyError {
+                            cleanupStatus = .disabled
+                        } else if error is MissingCleanupKeyError {
                             cleanupStatus = .missingKey
                             Self.cleanupLogger.notice("Cleanup skipped because no OpenRouter API key is configured.")
                         } else if error is CleanupTimeoutError || (error as? URLError)?.code == .timedOut {
@@ -234,7 +286,7 @@ struct DictationCompleted: Equatable, Sendable {
                         let fallback = postprocess(raw)
                         cleaned = fallback.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? raw : fallback
                     }
-                    cleanupDuration = now() - cleanupStartedAt
+                    cleanupDuration = cleanupStatus == .disabled ? 0 : (now() - cleanupStartedAt)
                 }
                 guard isCurrent(token) else { return }
                 lastTranscript = cleaned
@@ -275,6 +327,7 @@ struct DictationCompleted: Equatable, Sendable {
         cancel()
         let pending = Array(work.values)
         for task in pending { await task.value }
+        await inserter.waitForPendingRestore()
     }
     func dismissError() { if isError { state = .idle } }
     private var isError: Bool { if case .error = state { true } else { false } }

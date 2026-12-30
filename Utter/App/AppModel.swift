@@ -47,11 +47,13 @@ struct ActiveAppSnapshot: Sendable {
     private(set) var settingsSessionID = 0
     private(set) var focusPermissionsOnSession = false
     private(set) var permissionsFocusRequestID = 0
+    var isSettingsOpen: Bool { settingsPresenter.isOpen }
 
     private let settingsPresenter: any SettingsWindowPresenting
     private let activeAppProvider: () -> ActiveAppSnapshot
     private let ephemeralDefaultsSuite: (defaults: UserDefaults, name: String)?
     private let ephemeralSupportDirectory: URL?
+    private let networkSession: URLSession?
     private var activeObserver: NSObjectProtocol?
     private var aboutWindow: NSWindow?
     private var aboutCloseObserver: NSObjectProtocol?
@@ -153,7 +155,9 @@ struct ActiveAppSnapshot: Sendable {
         )
         self.activeAppProvider = activeAppProvider ?? Self.systemActiveAppSnapshot
 
-        let session = URLSession.shared
+        let dedicatedSession: URLSession? = isTesting ? nil : OpenRouterNetwork.makeSession()
+        self.networkSession = dedicatedSession
+        let session = dedicatedSession ?? URLSession.shared
         speechAssets = SpeechAssetSettings(provider: appleSpeech)
         let keyStore = self.apiKeyStore
         let defaultTranscription = SelectedTranscriptionEngine(
@@ -166,6 +170,14 @@ struct ActiveAppSnapshot: Sendable {
             hasCloudKey: { try !keyStore.read().isEmpty }
         )
         self.transcription = defaultTranscription
+        resolvedRecorder.shouldRecordToFile = { [weak resolvedSettings, weak keyStore] in
+            guard let resolvedSettings else { return true }
+            if resolvedSettings.sttEngine == .openRouter { return true }
+            return resolvedSettings.cloudFallbackEnabled && ((try? keyStore?.read().isEmpty) == false)
+        }
+        resolvedRecorder.preferredLiveFormat = { [weak defaultTranscription] in
+            defaultTranscription?.preferredLiveAudioFormat
+        }
         let store = self.personalData
         let targetBox = DictationTargetBox()
         pipeline = DictationPipeline(
@@ -247,12 +259,17 @@ struct ActiveAppSnapshot: Sendable {
     }
 
     private static func systemActiveAppSnapshot() -> ActiveAppSnapshot {
-        let app = NSWorkspace.shared.frontmostApplication.map {
+        let frontmost = NSWorkspace.shared.frontmostApplication
+        let app = frontmost.map {
             DictationContext(
                 bundleID: $0.bundleIdentifier,
                 appName: $0.localizedName ?? "App",
                 processID: $0.processIdentifier
             )
+        }
+        // Only inspect NSApp key window / responder when Utter itself is frontmost.
+        guard let app, app.bundleID == Bundle.main.bundleIdentifier else {
+            return ActiveAppSnapshot(app: app, keyWindowTitle: nil, hasTextResponder: false)
         }
         let keyWindow = NSApp.keyWindow
         let responder = keyWindow?.firstResponder
@@ -302,6 +319,10 @@ struct ActiveAppSnapshot: Sendable {
         do { try personalData.prune() } catch { personalData.errorMessage = error.localizedDescription }
         permissions.start()
         presentInitialSettings(permissionsReady: permissions.ready)
+        // Proactively prewarm purely local on-device Apple speech after launch so the first dictation is hot.
+        if permissions.ready, settings.sttEngine == .onDevice {
+            appleSpeech.prewarm(language: settings.sttLanguage)
+        }
     }
 
     func presentInitialSettings(permissionsReady: Bool) {
@@ -361,6 +382,7 @@ struct ActiveAppSnapshot: Sendable {
         permissions.stop()
         hotkey.stop()
         await pipeline.shutdown()
+        networkSession?.invalidateAndCancel()
         if let ephemeralDefaultsSuite {
             ephemeralDefaultsSuite.defaults.removePersistentDomain(forName: ephemeralDefaultsSuite.name)
         }

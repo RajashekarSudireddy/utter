@@ -8,6 +8,8 @@ struct DictionaryView: View {
     @State private var term = ""
     @State private var replacement = ""
     @State private var message = ""
+    @State private var filteredEntries: [DictionaryEntry] = []
+    @State private var entriesByID: [UUID: DictionaryEntry] = [:]
 
     static func matching(_ entries: [DictionaryEntry], query: String) -> [DictionaryEntry] {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -23,8 +25,7 @@ struct DictionaryView: View {
     }
 
     var body: some View {
-        let filteredEntries = Self.matching(store.entries, query: search)
-        let selectedEntry = Self.resolvedSelection(selectedID: selectedID, in: filteredEntries)
+        let selectedEntry = selectedID.flatMap { entriesByID[$0] }
         VStack(alignment: .leading, spacing: 16) {
             HStack {
                 Text("Dictionary").font(.title2).bold()
@@ -52,13 +53,10 @@ struct DictionaryView: View {
                                            description: Text("Add a term below, or change your search."))
                 }
             }
-            .onChange(of: search) {
-                if selectedID != nil, Self.resolvedSelection(selectedID: selectedID, in: Self.matching(store.entries, query: search)) == nil {
-                    selectedID = nil
-                }
-            }
+            .onChange(of: search) { recomputeFilteredEntries() }
+            .onChange(of: store.entriesVersion) { recomputeFilteredEntries() }
             .onChange(of: selectedID) {
-                let current = Self.resolvedSelection(selectedID: selectedID, in: Self.matching(store.entries, query: search))
+                let current = selectedID.flatMap { entriesByID[$0] }
                 term = current?.term ?? ""
                 replacement = current?.replacement ?? ""
                 message = ""
@@ -87,6 +85,19 @@ struct DictionaryView: View {
             if !message.isEmpty { Text(message).foregroundStyle(.red).textSelection(.enabled) }
         }
         .padding(20).frame(minWidth: 520, idealWidth: 580, minHeight: 540, idealHeight: 620)
+        .onAppear { recomputeFilteredEntries() }
+    }
+
+    private func recomputeFilteredEntries() {
+        let matched = Self.matching(store.entries, query: search)
+        filteredEntries = matched
+        var lookup: [UUID: DictionaryEntry] = [:]
+        lookup.reserveCapacity(matched.count)
+        for entry in matched { lookup[entry.id] = entry }
+        entriesByID = lookup
+        if let selectedID, lookup[selectedID] == nil {
+            self.selectedID = nil
+        }
     }
 
     private func reset() { selectedID = nil; term = ""; replacement = ""; message = "" }

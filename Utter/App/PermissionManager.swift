@@ -3,6 +3,11 @@ import AVFoundation
 import Observation
 
 @MainActor @Observable final class PermissionManager {
+    private static let activePollInterval: TimeInterval = 1.0
+    private static let activePollTolerance: TimeInterval = 0.25
+    private static let readyPollInterval: TimeInterval = 60.0
+    private static let readyPollTolerance: TimeInterval = 15.0
+
     private(set) var microphone = false
     private(set) var accessibility = false
     private(set) var inputMonitoring = false
@@ -15,6 +20,8 @@ import Observation
     private let system: any PermissionSystem
     private let defaults: UserDefaults
     private var timer: Timer?
+    private var isStarted = false
+    private var currentPollInterval: TimeInterval = 0
 
     init(system: (any PermissionSystem)? = nil, defaults: UserDefaults = .standard) {
         self.system = system ?? AppKitPermissionSystem()
@@ -25,22 +32,50 @@ import Observation
     var ready: Bool { microphone && accessibility && inputMonitoring && tapAvailable }
     var needsRelaunch: Bool { inputMonitoring && !tapAvailable }
     var hasActiveTimer: Bool { timer?.isValid == true }
+    var pollIntervalForTesting: TimeInterval { currentPollInterval }
 
     func start() {
+        isStarted = true
         timer?.invalidate()
+        timer = nil
+        currentPollInterval = 0
         refresh()
-        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] scheduled in
+        scheduleTimerIfNeeded()
+    }
+    func stop() {
+        isStarted = false
+        timer?.invalidate()
+        timer = nil
+        currentPollInterval = 0
+    }
+    func refresh() {
+        let newMicrophone = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+        if microphone != newMicrophone { microphone = newMicrophone }
+        let newAccessibility = system.accessibilityGranted()
+        if accessibility != newAccessibility { accessibility = newAccessibility }
+        let newInputMonitoring = system.inputMonitoringGranted()
+        if inputMonitoring != newInputMonitoring { inputMonitoring = newInputMonitoring }
+        let newTapAvailable = onRefresh?() ?? false
+        if tapAvailable != newTapAvailable { tapAvailable = newTapAvailable }
+        if isStarted {
+            scheduleTimerIfNeeded()
+        }
+    }
+
+    private func scheduleTimerIfNeeded() {
+        let targetInterval = ready ? Self.readyPollInterval : Self.activePollInterval
+        let targetTolerance = ready ? Self.readyPollTolerance : Self.activePollTolerance
+        guard timer == nil || currentPollInterval != targetInterval else { return }
+        timer?.invalidate()
+        currentPollInterval = targetInterval
+        let scheduledTimer = Timer.scheduledTimer(withTimeInterval: targetInterval, repeats: true) { [weak self] scheduled in
             guard let self else { scheduled.invalidate(); return }
             MainActor.assumeIsolated { self.refresh() }
         }
+        scheduledTimer.tolerance = targetTolerance
+        timer = scheduledTimer
     }
-    func stop() { timer?.invalidate(); timer = nil }
-    func refresh() {
-        microphone = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
-        accessibility = system.accessibilityGranted()
-        inputMonitoring = system.inputMonitoringGranted()
-        tapAvailable = onRefresh?() ?? false
-    }
+
     func requestMicrophone() {
         Task { _ = await AVCaptureDevice.requestAccess(for: .audio); refresh(); onMicrophoneRequestCompleted?() }
     }

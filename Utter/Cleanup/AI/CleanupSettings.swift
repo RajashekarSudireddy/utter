@@ -40,9 +40,13 @@ enum CleanupSelection: String, CaseIterable, Identifiable {
     init(defaults: UserDefaults = .standard, onDeviceAvailable: Bool? = nil,
          applicationSupportDirectory: URL = .applicationSupportDirectory) {
         self.defaults = defaults
-        let locale = Self.preferredLocale(from: defaults)
-        let available = onDeviceAvailable ?? (AppleFoundationModelsCleanupEngine.unavailableReason(locale: locale) == nil)
-        let savedEngine = CleanupSelection(rawValue: defaults.string(forKey: "cleanup.engine") ?? "")
+        model = defaults.string(forKey: "cleanup.model") ?? Self.defaultModel
+        toneOverrides = (defaults.dictionary(forKey: "cleanup.toneOverrides") as? [String: String] ?? [:])
+            .compactMapValues(TonePreset.init(rawValue:))
+        if let savedEngine = CleanupSelection(rawValue: defaults.string(forKey: "cleanup.engine") ?? "") {
+            engine = savedEngine
+            return
+        }
         // Older versions left the Off default unsaved, but created app-support data at launch.
         let hasExistingData = FileManager.default.fileExists(atPath: applicationSupportDirectory
             .appendingPathComponent("com.rajashekar.utter", isDirectory: true).path)
@@ -51,11 +55,14 @@ enum CleanupSelection: String, CaseIterable, Identifiable {
             "cleanup.engine", "cleanup.model", "cleanup.toneOverrides", "historyRetention",
             "hasCompletedOnboarding", "hasShownMissingCleanupKeyNotice"
         ].contains { defaults.object(forKey: $0) != nil }
-        engine = savedEngine ?? (!hasExistingData && !hasExistingPreferences && available ? .onDevice : .off)
-        model = defaults.string(forKey: "cleanup.model") ?? Self.defaultModel
-        toneOverrides = (defaults.dictionary(forKey: "cleanup.toneOverrides") as? [String: String] ?? [:])
-            .compactMapValues(TonePreset.init(rawValue:))
+        if hasExistingData || hasExistingPreferences {
+            engine = .off
+        } else {
+            let locale = Self.preferredLocale(from: defaults)
+            let available = onDeviceAvailable ?? (AppleFoundationModelsCleanupEngine.unavailableReason(locale: locale) == nil)
+            engine = available ? .onDevice : .off
+        }
         // Freeze the initial choice before this launch creates app data or saves other settings.
-        if savedEngine == nil { defaults.set(engine.rawValue, forKey: "cleanup.engine") }
+        defaults.set(engine.rawValue, forKey: "cleanup.engine")
     }
 }

@@ -11,24 +11,30 @@ struct CleanupChatModel: Decodable, Identifiable, Sendable {
         let default_enabled: Bool?
     }
     static let recommendedIDs = ["google/gemini-2.5-flash-lite", "openai/gpt-4.1-nano", "anthropic/claude-haiku-4.5"]
+    private static let recommendedIDSet: Set<String> = Set(recommendedIDs)
+
     static func isReasoningModelID(_ rawID: String) -> Bool {
         let id = rawID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if recommendedIDs.contains(id) { return false }
-        let model = id.split(separator: "/").last.map(String.init) ?? id
+        if recommendedIDSet.contains(id) { return false }
+        let model = id.lastIndex(of: "/").map { id[id.index(after: $0)...] } ?? id[...]
         return id.contains("reasoning") || id.contains("thinking")
             || id.contains("deepseek-r1") || id.contains("qwq")
-            || ["o1", "o3", "o4"].contains(where: { model == $0 || model.hasPrefix($0 + "-") })
+            || model == "o1" || model.hasPrefix("o1-")
+            || model == "o3" || model.hasPrefix("o3-")
+            || model == "o4" || model.hasPrefix("o4-")
     }
     var isSlowForDictation: Bool {
         let id = id.lowercased()
         if id == "openrouter/free" || id.hasSuffix(":free") { return true }
         // These measured fast choices support disabling optional reasoning in our request.
-        if Self.recommendedIDs.contains(id) { return false }
-        let label = (id + " " + name).lowercased()
-        return reasoning?.mandatory == true || reasoning?.default_enabled == true
+        if Self.recommendedIDSet.contains(id) { return false }
+        if reasoning?.mandatory == true || reasoning?.default_enabled == true
             || supported_parameters?.contains("reasoning") == true
-            || Self.isReasoningModelID(id)
-            || label.contains("reasoning") || label.contains("thinking")
+            || Self.isReasoningModelID(id) {
+            return true
+        }
+        let lowerName = name.lowercased()
+        return lowerName.contains("reasoning") || lowerName.contains("thinking")
     }
     var pickerLabel: String {
         isSlowForDictation ? "\(name) — slow, not recommended for dictation" : name
@@ -39,8 +45,10 @@ struct CleanupChatModel: Decodable, Identifiable, Sendable {
 }
 
 struct OpenRouterCleanupRequestBuilder {
+    private static let jsonDecoder = JSONDecoder()
+
     static func request(text: String, prompt: CleanupPromptBuilder, model: String, key: String) throws -> URLRequest {
-        let sanitizedKey = key.components(separatedBy: .whitespacesAndNewlines).joined()
+        let sanitizedKey = key.utf8.contains(where: { $0 <= 0x20 }) ? APIKeyStore.normalize(key) : key
         guard !sanitizedKey.isEmpty else {
             throw UtterError.message("Add your OpenRouter API key in Settings.")
         }
@@ -79,7 +87,7 @@ struct OpenRouterCleanupRequestBuilder {
         case 402: throw UtterError.message("OpenRouter is out of credits.")
         case 408, 504: throw CleanupTimeoutError()
         default:
-            if let message = (try? JSONDecoder().decode(OpenRouterErrorResponse.self, from: data))?.error.message?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty {
+            if let message = (try? jsonDecoder.decode(OpenRouterErrorResponse.self, from: data))?.error.message?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty {
                 throw UtterError.message("OpenRouter cleanup failed (HTTP \(status)): \(message)")
             }
             throw UtterError.message("OpenRouter cleanup failed (HTTP \(status)).")
@@ -98,7 +106,7 @@ struct OpenRouterCleanupRequestBuilder {
             let error: OpenRouterErrorResponse.APIError?
         }
         let response: Response
-        do { response = try JSONDecoder().decode(Response.self, from: data) }
+        do { response = try jsonDecoder.decode(Response.self, from: data) }
         catch { throw UtterError.message("OpenRouter returned an unreadable cleanup response.") }
         if let error = response.error {
             if let message = error.message?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty {
@@ -125,21 +133,34 @@ struct OpenRouterCleanupRequestBuilder {
     init(settings: CleanupSettings, apiKeyStore: APIKeyStore, session: URLSession = .shared) {
         self.settings = settings; self.apiKeyStore = apiKeyStore; self.session = session
     }
+    func prewarm() {
+        guard !AppModel.isRunningTests else { return }
+        OpenRouterConnectionWarmer.shared.prewarm(session: session)
+    }
     func clean(_ rawText: String, context: DictationContext) async throws -> String {
-        let prompt = CleanupPromptBuilder(tone: .resolve(bundleID: context.bundleID, overrides: settings.toneOverrides), hints: context.hints)
-        let request = try OpenRouterCleanupRequestBuilder.request(text: rawText, prompt: prompt, model: settings.model, key: apiKeyStore.read())
-        let (data, response) = try await session.data(for: request)
-        return try OpenRouterCleanupRequestBuilder.decode(data, status: (response as? HTTPURLResponse)?.statusCode ?? 0)
+        let tone = TonePreset.resolve(bundleID: context.bundleID, overrides: settings.toneOverrides)
+        let model = settings.model
+        let key = try apiKeyStore.read()
+        let hints = context.hints
+        let session = self.session
+        return try await Task.detached(priority: .userInitiated) {
+            let prompt = CleanupPromptBuilder(tone: tone, hints: hints)
+            let request = try OpenRouterCleanupRequestBuilder.request(text: rawText, prompt: prompt, model: model, key: key)
+            let (data, response) = try await session.data(for: request)
+            return try OpenRouterCleanupRequestBuilder.decode(data, status: (response as? HTTPURLResponse)?.statusCode ?? 0)
+        }.value
     }
 
-    static func models(session: URLSession = .shared) async throws -> [CleanupChatModel] {
-        var request = URLRequest(url: try OpenRouterEndpoint.url("https://openrouter.ai/api/v1/models"))
-        request.timeoutInterval = 10
-        let (data, response) = try await session.data(for: request)
-        try OpenRouterCleanupRequestBuilder.validate((response as? HTTPURLResponse)?.statusCode ?? 0, data: data)
-        struct Response: Decodable { let data: [CleanupChatModel] }
-        return try JSONDecoder().decode(Response.self, from: data).data
-            .filter { $0.architecture?.output_modalities?.contains("text") ?? true }
-            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    nonisolated static func models(session: URLSession = .shared) async throws -> [CleanupChatModel] {
+        try await Task.detached(priority: .utility) {
+            var request = URLRequest(url: try OpenRouterEndpoint.url("https://openrouter.ai/api/v1/models"))
+            request.timeoutInterval = 10
+            let (data, response) = try await session.data(for: request)
+            try OpenRouterCleanupRequestBuilder.validate((response as? HTTPURLResponse)?.statusCode ?? 0, data: data)
+            struct Response: Decodable { let data: [CleanupChatModel] }
+            return try JSONDecoder().decode(Response.self, from: data).data
+                .filter { $0.architecture?.output_modalities?.contains("text") ?? true }
+                .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        }.value
     }
 }

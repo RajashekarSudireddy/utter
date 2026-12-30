@@ -21,8 +21,8 @@ extension CloudAudioTranscribing {
     }
 }
 
-private enum CloudAudioFrame: Sendable {
-    case samples([Float])
+private enum CloudAudioFrame: @unchecked Sendable {
+    case buffer(AVAudioPCMBuffer)
     case invalidFormat
 }
 
@@ -47,7 +47,7 @@ private enum CloudAudioFrame: Sendable {
         let options = CloudTranscriptionOptions(model: settings.sttModel, language: settings.sttLanguage)
         let (stream, continuation) = AsyncThrowingStream<CloudAudioFrame, Error>.makeStream(bufferingPolicy: .bufferingOldest(1024))
         let transport = self.transport
-        let task = Task {
+        let task = Task.detached(priority: .userInitiated) {
             try await Self.transcribe(stream, transport: transport, hints: hints, options: options)
         }
         recording = (continuation, task, options)
@@ -55,8 +55,8 @@ private enum CloudAudioFrame: Sendable {
             let frame: CloudAudioFrame
             if buffer.format.sampleRate == Double(CloudAudioChunker.sampleRate),
                buffer.format.channelCount == 1,
-               let samples = buffer.floatChannelData?[0] {
-                frame = .samples(Array(UnsafeBufferPointer(start: samples, count: Int(buffer.frameLength))))
+               buffer.floatChannelData != nil {
+                frame = .buffer(buffer)
             } else {
                 frame = .invalidFormat
             }
@@ -132,8 +132,12 @@ private enum CloudAudioFrame: Sendable {
                     let chunks: [Data]
                     if let frame = try await iterator.next() {
                         switch frame {
-                        case .samples(let samples):
-                            chunks = chunker.append(samples)
+                        case .buffer(let buffer):
+                            if let ptr = buffer.floatChannelData?[0] {
+                                chunks = chunker.append(UnsafeBufferPointer(start: ptr, count: Int(buffer.frameLength)))
+                            } else {
+                                chunks = []
+                            }
                         case .invalidFormat:
                             throw UtterError.message("Cloud live transcription received an unsupported audio format.")
                         }
@@ -146,11 +150,10 @@ private enum CloudAudioFrame: Sendable {
                         if let failed = firstError.withLock({ $0 }) {
                             throw failed
                         }
-                        if pending == maximumConcurrentUploads, let (completed, text) = try await group.next() {
+                        // Allow the final post-release tail chunk to upload immediately without waiting
+                        // an extra RTT behind earlier chunks.
+                        if !finished, pending == maximumConcurrentUploads, let (completed, text) = try await group.next() {
                             results[completed] = text; pending -= 1
-                        }
-                        if let failed = firstError.withLock({ $0 }) {
-                            throw failed
                         }
                         try Task.checkCancellation()
                         let chunkIndex = index

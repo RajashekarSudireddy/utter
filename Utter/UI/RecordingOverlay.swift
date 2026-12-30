@@ -19,24 +19,33 @@ private final class OverlayPanel: NSPanel {
 @MainActor final class RecordingOverlay {
     static let noticeDuration: Duration = .seconds(2)
     let model = OverlayModel()
-    private let panel: NSPanel
+    private var panel: NSPanel?
     private var noticeTask: Task<Void, Never>?
 
-    init() {
-        panel = OverlayPanel(contentRect: .init(x: 0, y: 0, width: 460, height: 180),
-                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        panel.isFloatingPanel = true
-        panel.level = .floating
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-        panel.isOpaque = false; panel.backgroundColor = .clear
-        panel.hasShadow = false; panel.hidesOnDeactivate = false
-        panel.contentView = NSHostingView(rootView: OverlayView(model: model))
+    init() {}
+
+    private func ensurePanel() -> NSPanel {
+        if let panel { return panel }
+        let created = OverlayPanel(
+            contentRect: .init(x: 0, y: 0, width: 460, height: 180),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        created.isFloatingPanel = true
+        created.level = .floating
+        created.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        created.isOpaque = false; created.backgroundColor = .clear
+        created.hasShadow = false; created.hidesOnDeactivate = false
+        created.contentView = NSHostingView(rootView: OverlayView(model: model))
+        self.panel = created
+        return created
     }
 
     func show(_ state: DictationPipeline.State) {
         noticeTask?.cancel(); noticeTask = nil
         model.notice = nil
-        if state != .recording {
+        if state != .recording, model.level != 0 {
             model.level = 0
         }
         if state == .recording || Self.isError(state) {
@@ -48,7 +57,7 @@ private final class OverlayPanel: NSPanel {
                 model.transcriptionNotice = nil
                 showNotice(transcriptionNotice)
             } else {
-                panel.orderOut(nil)
+                panel?.orderOut(nil)
             }
             return
         }
@@ -64,7 +73,7 @@ private final class OverlayPanel: NSPanel {
             do { try await Task.sleep(for: duration ?? Self.noticeDuration) } catch { return }
             guard let self, !Task.isCancelled, self.model.state == .idle else { return }
             self.model.notice = nil
-            self.panel.orderOut(nil)
+            self.panel?.orderOut(nil)
         }
     }
 
@@ -74,6 +83,9 @@ private final class OverlayPanel: NSPanel {
     }
 
     private func presentPanel() {
+        let panel = ensurePanel()
+        // Skip redundant screen queries and WindowServer IPC when the panel is already visible.
+        guard !panel.isVisible else { return }
         let screen = NSScreen.main
             ?? NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }
             ?? NSScreen.screens.first
@@ -81,6 +93,16 @@ private final class OverlayPanel: NSPanel {
             panel.setFrameOrigin(.init(x: frame.midX - panel.frame.width / 2, y: frame.minY + 28))
         }
         panel.orderFrontRegardless()
+    }
+}
+
+/// Isolated subview so 20 Hz microphone level updates only invalidate the ProgressView,
+/// avoiding vibrant .regularMaterial background recomposition.
+private struct LevelMeterView: View {
+    let model: OverlayModel
+    var body: some View {
+        ProgressView(value: Double(model.level)).tint(.red).frame(width: 150)
+            .accessibilityLabel("Microphone level")
     }
 }
 
@@ -96,8 +118,7 @@ private struct OverlayView: View {
                     Image(systemName: "mic.fill").foregroundStyle(.red)
                     VStack(alignment: .leading, spacing: 5) {
                         Text(model.locked ? "Recording locked · Tap to stop" : "Recording · Esc to cancel").font(.callout.weight(.medium))
-                        ProgressView(value: Double(model.level)).tint(.red).frame(width: 150)
-                            .accessibilityLabel("Microphone level")
+                        LevelMeterView(model: model)
                     }
                 } else if case .error = model.state {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)

@@ -17,6 +17,10 @@ struct MissingCleanupKeyError: Error {}
         onDevice = AppleFoundationModelsCleanupEngine(settings: settings, provider: onDeviceProvider)
     }
 
+    private var hasOpenRouterKey: Bool {
+        (try? !apiKeyStore.read().isEmpty) == true
+    }
+
     func prewarm() {
         switch settings.engine {
         case .off:
@@ -24,21 +28,63 @@ struct MissingCleanupKeyError: Error {}
         case .onDevice:
             onDevice.prewarm()
         case .openRouter:
-            if (try? !apiKeyStore.read().isEmpty) == true {
+            if hasOpenRouterKey {
+                openRouter.prewarm()
+            }
+        }
+    }
+
+    func prewarm(context: DictationContext) {
+        switch settings.engine {
+        case .off:
+            break
+        case .onDevice:
+            onDevice.prewarm(context: context)
+        case .openRouter:
+            if hasOpenRouterKey {
                 openRouter.prewarm()
             }
         }
     }
 
     func clean(_ rawText: String, context: DictationContext) async throws -> String {
-        let engine: any CleanupEngine
         switch settings.engine {
-        case .off: return rawText
+        case .off:
+            let needsTranslation = context.needsEnglishTranslation ?? DictationPipeline.requiresEnglishTranslation(rawText)
+            guard needsTranslation else { return rawText }
+            if hasOpenRouterKey {
+                return try await TimedCleanupEngine(engine: openRouter).clean(rawText, context: context)
+            }
+            if onDevice.isAvailable(for: settings.preferredLocale) {
+                return try await TimedCleanupEngine(engine: onDevice).clean(rawText, context: context)
+            }
+            return rawText
         case .openRouter:
             guard try !apiKeyStore.read().isEmpty else { throw MissingCleanupKeyError() }
-            engine = openRouter
-        case .onDevice: engine = onDevice
+            return try await TimedCleanupEngine(engine: openRouter).clean(rawText, context: context)
+        case .onDevice:
+            let needsTranslation = context.needsEnglishTranslation ?? DictationPipeline.requiresEnglishTranslation(rawText)
+            if needsTranslation, hasOpenRouterKey {
+                do {
+                    return try await TimedCleanupEngine(engine: openRouter).clean(rawText, context: context)
+                } catch {
+                    if error is CancellationError { throw error }
+                    return try await TimedCleanupEngine(engine: onDevice).clean(rawText, context: context)
+                }
+            }
+            do {
+                let cleaned = try await TimedCleanupEngine(engine: onDevice).clean(rawText, context: context)
+                if DictationPipeline.containsNonLatinScript(cleaned), hasOpenRouterKey {
+                    return try await TimedCleanupEngine(engine: openRouter).clean(rawText, context: context)
+                }
+                return cleaned
+            } catch {
+                if error is CancellationError { throw error }
+                if hasOpenRouterKey {
+                    return try await TimedCleanupEngine(engine: openRouter).clean(rawText, context: context)
+                }
+                throw error
+            }
         }
-        return try await TimedCleanupEngine(engine: engine).clean(rawText, context: context)
     }
 }

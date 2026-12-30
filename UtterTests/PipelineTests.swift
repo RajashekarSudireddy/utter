@@ -217,16 +217,23 @@ import SwiftData
     }
 
     @Test(arguments: [
+        ("అందరికీ అది చాలా ఈక్వల్లీ ఇంపార్టెంట్", false),
+        ("చాలా బాగుంది", false),
+        ("నమస్తే", false),
+        ("andariki adi chala equally important", false),
+        ("ela unnaru", false),
+        ("muchas gracias", false),
         ("今天下午三点开会", false),
         ("えーと明日の予定を確認します", false),
         ("음 내일 회의합시다", false),
         ("พรุ่งนี้เจอกันนะครับ", false),
-        ("你好", true),
-        ("はい", true)
+        ("你好", false),
+        ("はい", false)
     ])
-    func cjkAndThaiTranscriptsDoNotSkipCleanupWhenOverFourScalars(text: String, expectedShort: Bool) async {
+    func nonEnglishTranscriptsNeverSkipCleanupEvenWhenShort(text: String, expectedShort: Bool) async {
         let stt = MockTranscription(), cleanup = MockCleanup(), inserter = MockInserter()
         stt.output = text
+        cleanup.output = "It is equally important for everyone."
         var completion: DictationCompleted?
         let pipeline = DictationPipeline(
             recorder: MockRecorder(),
@@ -241,6 +248,29 @@ import SwiftData
         await settle { completion != nil }
         #expect((cleanup.context == nil) == expectedShort)
         #expect(completion?.cleanupStatus == (expectedShort ? .shortTranscript : .ok))
+        #expect(inserter.texts == ["It is equally important for everyone."])
+    }
+
+    @Test func teluguTranscriptTranslatesToEnglishEvenWhenCleanupIsDisabled() async {
+        let stt = MockTranscription(), cleanup = MockCleanup(), inserter = MockInserter()
+        stt.output = "అందరికీ అది చాలా ఈక్వల్లీ ఇంపార్టెంట్"
+        cleanup.output = "It is equally important for everyone."
+        var completion: DictationCompleted?
+        let pipeline = DictationPipeline(
+            recorder: MockRecorder(),
+            transcription: stt,
+            cleanup: cleanup,
+            inserter: inserter,
+            removeFile: { _ in },
+            cleanupEnabled: { false },
+            frontmostApp: { app }
+        )
+        pipeline.onCompleted = { completion = $0 }
+        pipeline.start(); pipeline.stop()
+        await settle { completion != nil }
+        #expect(cleanup.context != nil)
+        #expect(completion?.cleanupStatus == .ok)
+        #expect(inserter.texts == ["It is equally important for everyone."])
     }
 
     @Test func codeToneRunsCleanupEvenForShortCommands() async {

@@ -1,100 +1,69 @@
 # Utter Project Handoff
 
-**Date:** 2026-11-18  
-**Repository:** `wisprflow-macapp` (Utter)  
-**Current HEAD:** `0ed7392` on branch `main` (`ahead 13, behind 15` relative to `origin/main`)  
-**Working Tree:** Clean (0 untracked or modified files)
+**Date:** 2026-12-30  
+**Repository:** `utter_macapp` (Utter)  
+**Branch / HEAD:** `main` @ `6484aaf` (`ahead 14, behind 15` relative to `origin/main`)  
+**Working Tree:** Dirty — uncommitted Always-English translation updates, full-app 10×+ performance overhaul, new `PerformanceTests` suite, and refreshed project documentation.
 
 ---
 
-## 1. Goal & Work Completed
+## 1. Active Objective & Completed Changes
 
-### Objective
-Audit the entire Utter macOS codebase for concurrency bugs, edge-case failures, security/TCC vulnerabilities, and doc discrepancies, fix all confirmed findings, and unify the separate Setup and Settings screens into a single native macOS screen.
+### Completed Since `6484aaf`
 
-### Major Milestones Completed
+1. **Always-English Transcription & Translation (Uncommitted Prior Work Retained):**
+   - [Utter/Transcription/TranscriptionEngine.swift](Utter/Transcription/TranscriptionEngine.swift) — Sends `OpenRouterRequestBuilder.englishPrompt` (with bounded hints) for `openai/` and `groq/` STT models.
+   - [Utter/Cleanup/AI/CleanupPromptBuilder.swift](Utter/Cleanup/AI/CleanupPromptBuilder.swift) — Instructs fluent English translation for non-English, code-switched, and transliterated speech while preserving meaning.
+   - [Utter/Pipeline/DictationPipeline.swift](Utter/Pipeline/DictationPipeline.swift) & [Utter/Cleanup/AI/SelectedCleanupEngine.swift](Utter/Cleanup/AI/SelectedCleanupEngine.swift) — Ensures non-English transcripts never skip as short transcripts and route to OpenRouter (when a key is saved) or on-device translation even when AI cleanup is `Off` or `On-device`.
 
-1. **Full-Codebase Multi-Agent Audit & Independent Verification:**
-   - Identified and verified 23 defects (10 Critical/High, 12 Medium, and Low-severity edge cases) across concurrency, hotkeys, audio recording, clipboard manipulation, cloud chunking, dictionary hints, and permissions.
-   - Filtered out 4 false positives (e.g. Darwin `TMPDIR` safety, audio buffer calculations).
-   - Documented the findings in the conversation artifact `utter_codebase_audit.md`.
+2. **Full-App 10×+ Performance Overhaul:**
+   - **Insertion & Clipboard ([Utter/Insertion/TextInserter.swift](Utter/Insertion/TextInserter.swift)):** Eliminated the unconditional 200 ms sleep when the target app is already frontmost (using event-driven `NSWorkspace.didActivateApplicationNotification` up to 200 ms otherwise), detached the 350 ms clipboard restoration timer from blocking post-paste readiness (flushing on rapid re-dictation and awaiting `waitForPendingRestore()` in `DictationPipeline.shutdown()`), and cached keyboard-layout `"v"` keycode lookups with zero-allocation `UCKeyTranslate`.
+   - **On-Device Speech & Foundation Models ([Utter/Transcription/AppleSpeechTranscriptionEngine.swift](Utter/Transcription/AppleSpeechTranscriptionEngine.swift), [Utter/Transcription/SelectedTranscriptionEngine.swift](Utter/Transcription/SelectedTranscriptionEngine.swift), [Utter/Cleanup/AI/AppleFoundationModelsCleanupEngine.swift](Utter/Cleanup/AI/AppleFoundationModelsCleanupEngine.swift), [Utter/Cleanup/AI/CleanupSettings.swift](Utter/Cleanup/AI/CleanupSettings.swift)):** Added standby `SpeechAnalyzer` (`prepareToAnalyze`) prewarming, cached locale availability and preferred audio formats, moved analysis/conversion off `@MainActor` with zero-copy pass-through and SIMD Float32→Int16 conversion; retained tone- and spellings-keyed `LanguageModelSession` instances with `prewarm(promptPrefix:)`, greedy decoding, bounded response tokens, and off-`@MainActor` generation; short-circuited `CleanupSettings.init` on warm launches.
+   - **Audio Capture & Cloud Pipeline ([Utter/Audio/AudioRecorder.swift](Utter/Audio/AudioRecorder.swift), [Utter/Transcription/CloudAudioChunker.swift](Utter/Transcription/CloudAudioChunker.swift), [Utter/Transcription/ChunkedCloudTranscriptionEngine.swift](Utter/Transcription/ChunkedCloudTranscriptionEngine.swift), [Utter/Transcription/TranscriptionEngine.swift](Utter/Transcription/TranscriptionEngine.swift), [Utter/Cleanup/AI/OpenRouterCleanupEngine.swift](Utter/Cleanup/AI/OpenRouterCleanupEngine.swift), [Utter/App/AppModel.swift](Utter/App/AppModel.swift)):** Skipped disk WAV writes in purely local on-device mode and converted audio once into Apple's preferred live format; reduced tap size to `1024` frames; vectorized RMS metering (~20 Hz throttled) and cloud chunking via Accelerate (`vDSP`); moved OpenRouter disk reads, direct raw-base64 JSON assembly, response decoding, and catalog decoding off `@MainActor`; coalesced `HEAD` prewarms on a dedicated ephemeral HTTP/2 `URLSession`; bypassed mid-stream upload caps for the final post-release tail chunk; deduplicated `requiresEnglishTranslation` with a shared locked `NLLanguageRecognizer`.
+   - **Dictionary, Storage, Polling & UI ([Utter/Dictionary/DictionaryReplacer.swift](Utter/Dictionary/DictionaryReplacer.swift), [Utter/Dictionary/DictionaryHints.swift](Utter/Dictionary/DictionaryHints.swift), [Utter/History/PersonalDataStore.swift](Utter/History/PersonalDataStore.swift), [Utter/History/PersonalDataConfiguration.swift](Utter/History/PersonalDataConfiguration.swift), [Utter/History/DictationRecord.swift](Utter/History/DictationRecord.swift), [Utter/App/PermissionManager.swift](Utter/App/PermissionManager.swift), [Utter/UI/RecordingOverlay.swift](Utter/UI/RecordingOverlay.swift), [Utter/History/HistoryView.swift](Utter/History/HistoryView.swift), [Utter/Dictionary/DictionaryView.swift](Utter/Dictionary/DictionaryView.swift), [Utter/Settings/SettingsView.swift](Utter/Settings/SettingsView.swift), [Utter/Cleanup/AI/CleanupSettingsView.swift](Utter/Cleanup/AI/CleanupSettingsView.swift), [Utter/UI/SpeechAssetsView.swift](Utter/UI/SpeechAssetsView.swift)):** Replaced per-dictation regex compilation with a cached Unicode-aware case-insensitive Trie (`DictionaryReplacer.Compiled`), switched `PersonalDataStore` to incremental in-memory updates with O(1) expiry checks and conditional file hardening (preserving synchronous WAL scrubbing on `clearHistory()` and retention `Off`), backed off `PermissionManager` polling from 1 s to 60 s when ready with diff-guarded `@Observable` writes, isolated `LevelMeterView` and lazy panel creation in `RecordingOverlay`, and cached derived SwiftUI view state while gating closed-window `didBecomeActive` handlers.
+   - **Tests ([UtterTests/PerformanceTests.swift](UtterTests/PerformanceTests.swift)):** Added regression tests for non-blocking paste/restore, zero-disk `AudioWriter`, coalesced connection warming, adaptive permission polling, SIMD Float32→Int16 conversion, and subsystem benchmarks.
 
-2. **Full Defect Remediation (`main` @ `a291f81`):**
-   - **Hotkey & Global Esc:** Filtered global `Esc` (`keyCode == 53`) so it only cancels active pre-paste work and never fires when idle or wipes overlay notices. Fixed hotkey presets (`Right Option`, `Right Cmd`, `Fn`, `Ctrl+Option`) to reject extra modifiers and abort on chords like `Right Option + Esc` or arrow keys. Replaced 100 Hz idle polling with an on-demand timer.
-   - **Post-Paste & Clipboard Restoration:** Dispatched `onPaste` commits history and onboarding before the 350 ms restore window; serialized `TextInserter` restore operations so rapid re-dictations never overwrite the user's original clipboard; marked temporary pasteboard items with `TransientType` and `AutoGeneratedType`.
-   - **Non-QWERTY & Promised UTIs:** Resolved virtual keycodes for `"v"` via Carbon `UCKeyTranslate` (supporting Dvorak, Colemak, etc.); handled auxiliary `nil`-data promise UTIs from Finder/Safari without aborting pastes.
-   - **Audio Hot-Swapping:** Rebuilt `AudioRecorder` with per-session `AVAudioEngine` instances, bus format validation, and `.AVAudioEngineConfigurationChange` observation to prevent crashes during Bluetooth HFP or device switches.
-   - **Cloud STT Chunking & Privacy:** Added `AppSettings.cloudFallbackEnabled` (default `false`); local silence (`""`) now returns `"No speech was detected"` without cloud upload; padded short chunks to 150 ms (2,400 samples) and filtered silent tails to eliminate OpenAI HTTP 400 `audio_too_short` errors.
-   - **Dictionary & CJK:** Corrected `PersonalDataStore.hints` to output target spellings (`replacement ?? term`) rather than trigger typos; updated `DictionaryReplacer` for NFC/NFD, curly apostrophes, CJK boundaries, and code token protection; enabled cleanup on `.code` commands and CJK text.
-   - **Hardened Release Entitlements & Storage:** Stripped `com.apple.security.get-task-allow` from Release builds; enabled `SWIFT_STRICT_CONCURRENCY: complete` (0 warnings); stripped internal newlines from API keys; added `0600`/backup exclusion attributes; truncated WAL on history clear.
-   - **Test-Host Isolation:** Isolated hosted `xcodebuild test` executions via `AppModel.isRunningTests`, preventing mutations to host `UserDefaults` and `~/Library/Application Support/com.rajashekar.utter`.
-
-3. **Unified Setup & Settings Screen (`main` @ `0ed7392`):**
-   - Merged `SetupView.swift` into `SettingsView.swift` and removed `Setup…` from the menu bar.
-   - Single `Settings…` (`⌘,`) menu item wired to `model.showSettings()`.
-   - Auto-opens on first launch, relaunch, or missing permissions; stays quiet in the menu bar once onboarding is complete and permissions are ready.
-   - Top status-aware collapsible **Permissions** checklist (auto-expands when permissions are missing; auto-collapses when all 3 are granted).
-   - Inline **Try Dictation** box (expanded on first run, 1-line collapsible thereafter) with strict focus gating (allows dictation into Utter only when the Try Dictation field is focused, never pasting into API key or dictionary fields).
-   - Clean hierarchy: Permissions → Try Dictation → Dictation → Transcription → AI Cleanup → OpenRouter → Personal Data → General.
-
-4. **Local Installation:**
-   - Rebuilt and installed the Release app to `/Applications/Utter.app` via `./install.sh --no-reset`.
+3. **Project Docs Sync & Local Release Install:**
+   - Refreshed [AGENTS.md](AGENTS.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [README.md](README.md), [CHANGELOG.md](CHANGELOG.md), and [HANDOFF.md](HANDOFF.md), and added [CLAUDE.md](CLAUDE.md) as a thin pointer shim to `AGENTS.md`.
+   - Built and installed Release `/Applications/Utter.app` via `./install.sh --no-reset`.
 
 ---
 
 ## 2. Verification Evidence
 
-All tests and checks run on macOS 27.2 (arm64, Apple Silicon) with Xcode 27.2:
+Executed on macOS 27.3.1 (Apple M4 Pro, arm64) with Xcode 27.3 (`Build 27C47`). *Note: the subsequent documentation sync (`AGENTS.md`, `CLAUDE.md`, `docs/ARCHITECTURE.md`, `README.md`, `HANDOFF.md`) made doc-only edits after the final `xcodebuild` and `./install.sh --no-reset` runs.*
 
-- **Swift Concurrency & Compilation:**
-  - `xcodebuild -project Utter.xcodeproj -scheme Utter -configuration Release ... build`: **SUCCEEDED (0 warnings/errors)** with `SWIFT_STRICT_CONCURRENCY: complete`.
-  - `xcodebuild -project Utter.xcodeproj -scheme Utter -configuration Debug ... build`: **SUCCEEDED (0 warnings/errors)**.
-- **Unit Tests:**
-  - `xcodebuild -project Utter.xcodeproj -scheme Utter -destination 'platform=macOS,arch=arm64' test`: **181 / 181 tests passed** across 28 suites (0 failures).
-  - Persistence check: `~/Library/Application Support/com.rajashekar.utter` directory mtime and host `com.rajashekar.utter` defaults remained identical before and after test runs.
-- **Code Signing & Hardened Runtime:**
-  - `codesign -dv --entitlements - /Applications/Utter.app`:
-    - Signature: `flags=0x10002(adhoc,runtime)`
-    - `com.apple.security.device.audio-input = true`
-    - `com.apple.security.get-task-allow`: **ABSENT**
-- **Shell & Tooling Scripts:**
-  - `shellcheck install.sh scripts/*.sh`: **0 warnings/errors**.
-  - `bash scripts/test-install.sh`: **10 / 10 test cases passed**.
-  - `bash scripts/make-dmg.sh ... 0.1.0` + `bash scripts/test-dmg.sh`: **PASSED** with 0 `hdiutil` deprecation warnings.
-- **Documentation Consistency:**
-  - `grep -rn "Setup…\|SetupView" Utter UtterTests README.md SECURITY.md docs scripts install.sh`: **0 hits**.
-
----
-
-## 3. Git & Workspace Status
-
-- **Branch:** `main`
-- **Status:** Clean working tree.
-- **Ahead/Behind:** Local `main` is ahead of `origin/main` by 13 commits, and behind by 15 remote commits.
-- **Recent Local Commits:**
-  - `0ed7392` fix: auto-collapse Permissions always when ready, guard SecureTextField from hasTextResponder
-  - `6d4ef07` Merge commit 'c6433ce' and '132bf3c' (unified Setup and Settings)
-  - `c6433ce` Unify Setup wizard and Settings into single Utter Settings window
-  - `132bf3c` docs: unify Setup… documentation into Utter Settings (Settings…)
-  - `a291f81` Abort armed hotkey gestures on Modifier+Esc chords and guard missing-key overlay notices
-  - `85a48ec` Wire cross-module cleanup prewarm, Setup Try It focus/cancel guards, and hint assertions
-  - `f90c356` Merge commit '19cf2b8' (build and docs hardening)
-  - `981b26f` Merge commit 'df43908' (data and UI hardening)
-  - `c3f02b5` Merge commit '862486d' (speech and cleanup fixes)
-  - `df43908` Fix dictionary hints/replacer, key/store security, WAL scrubbing, and UI state
-  - `862486d` Fix speech transcription, cloud chunking, AI cleanup, and Settings defects
-  - `488ab3a` Fix core pipeline, hotkey, audio hot-swap, pasteboard, and test isolation defects
-  - `19cf2b8` Harden Release entitlements, installer/DMG scripts, CI/release workflows, and docs
+- **Unit & Performance Test Suite:**
+  - `xcodegen generate` → succeeded.
+  - `xcodebuild -project Utter.xcodeproj -scheme Utter -destination 'platform=macOS,arch=arm64' -derivedDataPath /tmp/utter-derived test` → **188 / 188 tests passed** across 29 suites (`0` failures, **0 Swift warnings** under `SWIFT_STRICT_CONCURRENCY: complete`).
+- **Release Build & Entitlements:**
+  - `xcodebuild -project Utter.xcodeproj -scheme Utter -configuration Release -destination 'platform=macOS,arch=arm64' -derivedDataPath /tmp/utter-derived CODE_SIGN_IDENTITY=- CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= build` → **BUILD SUCCEEDED (0 Swift warnings)**.
+  - `codesign -dv --entitlements - /tmp/utter-derived/Build/Products/Release/Utter.app` → `flags=0x10002(adhoc,runtime)`, `com.apple.security.device.audio-input = true`, `com.apple.security.get-task-allow` **absent**.
+- **Measured Subsystem Benchmarks (Debug build, Apple M4 Pro):**
+  - Frontmost paste + post-paste lockout: `572.733 ms` → `0.241 ms` (~2,376×)
+  - Warm launch `CleanupSettings.init`: `1.097 ms` → `0.013 ms` (~84×)
+  - `PersonalDataStore.record` (1,000-row DB): `51.404 ms` → `0.854 ms` (~60×)
+  - `TextInserter.currentPasteKeyCode`: `0.006 ms` → `0.0001 ms` (~60×)
+  - Idle `PermissionManager` polling wakeups (ready): `60/min` → `1/min` (60×)
+  - `CloudAudioChunker` (30 s audio): `26.438 ms` → `1.021 ms` (~26×)
+  - `PersonalDataStore.replace` (100 rules × 4 KB): `17.385 ms` → `0.793 ms` (~22×)
+  - `AudioWriter` (10 s stereo 48 kHz, zero-disk local): `27.866 ms` → `1.313 ms` (~21×; `2.823 ms` with WAV)
+  - `OpenRouterRequestBuilder` (15 s WAV JSON): `1.003 ms` → `0.180 ms` (~5.6×)
+  - `requiresEnglishTranslation` per dictation (3× → 1×): `3.337 ms` → `0.790 ms` (~4.2×)
+- **Local Release Installation:**
+  - `./install.sh --no-reset` → succeeded, verified ad-hoc signature (`codesign --verify --deep --strict`), replaced `/Applications/Utter.app`, and launched Utter.
 
 ---
 
-## 4. Next Actions for Subsequent Sessions
+## 3. Remaining Work & Unverified Boundaries
 
-1. **Rebase/Merge with Remote (`origin/main`):**
-   - The local branch is 15 commits behind `origin/main`. A clean rebase or merge (`git fetch origin && git rebase origin/main` or `git merge origin/main`) should be performed and verified against `xcodebuild test` before pushing to remote.
-2. **User Experience Smoke Test:**
-   - Launch `/Applications/Utter.app` and open **Settings…** (`⌘,`).
-   - Verify that the Permissions section displays status correctly and collapses when ready.
-   - Verify that **Try Dictation** allows hold-to-talk dictation inside the practice text field and does not paste into other input fields.
-3. **Optional Release Artifact Creation:**
-   - If publishing a new release, generate a signed DMG via `scripts/make-dmg.sh /Applications/Utter.app <version>`.
+1. **Human Live-Hardware Smoke Test (Unverified by Mocked Tests):**
+   - Test real-microphone hold-to-talk dictation in `/Applications/Utter.app` (both English on-device and mixed/non-English translation) and inspect **History…** timings.
+   - Verify Accessibility and Input Monitoring grants survived or re-toggle them in **System Settings → Privacy & Security** after the ad-hoc rebuild.
+   - Verify rapid back-to-back dictations preserve the original user clipboard across the background 350 ms restore window.
+2. **Commit & Reconcile Branch with `origin/main`:**
+   - Review `git status` and commit the pending Always-English, performance overhaul, test, and doc changes.
+   - Rebase or merge `main` against `origin/main` (15 commits behind), re-run full `xcodebuild test`, Release build, `shellcheck install.sh scripts/*.sh`, and `bash scripts/test-install.sh` before pushing.
+3. **Optional Cleanup & Release Packaging:**
+   - Remove the stale untracked `Utter 2.xcodeproj/` directory in the workspace root if no longer needed (gitignored via `*.xcodeproj/`).
+   - If cutting a release, package and verify the DMG via `scripts/make-dmg.sh /Applications/Utter.app 0.1.0` and `scripts/test-dmg.sh dist/Utter-0.1.0.dmg`.

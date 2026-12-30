@@ -124,7 +124,7 @@ struct DictionaryTests {
         let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
         let provider = try #require(body["provider"] as? [String: Any])
         let options = try #require(provider["options"] as? [String: [String: String]])
-        #expect(options["openai"]?["prompt"] == "Expected vocabulary: " + DictionaryHints.bounded(terms).joined(separator: ", "))
+        #expect(options["openai"]?["prompt"] == OpenRouterRequestBuilder.englishPrompt + " Expected vocabulary: " + DictionaryHints.bounded(terms).joined(separator: ", "))
     }
 
     @MainActor @Test func dictionaryViewResolvesSelectionOnlyWithinFilteredEntries() {

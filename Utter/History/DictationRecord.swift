@@ -43,13 +43,38 @@ extension DictationRecord {
     }
 
     static func groupedByDay(_ records: [DictationRecord], calendar: Calendar = .current) -> [(day: Date, records: [DictationRecord])] {
-        var buckets: [Date: [DictationRecord]] = [:]
+        guard !records.isEmpty else { return [] }
+        // Fast sequential grouping with cached day bounds avoids repeated ICU Calendar.startOfDay calls.
+        var orderedSections: [(day: Date, records: [DictationRecord])] = []
+        var bucketIndexByDay: [Date: Int] = [:]
+        var isDescending = true
+        var currentDayStart: Date?
+        var currentDayEnd: Date?
+        var currentIndex = -1
+
         for record in records {
-            let day = calendar.startOfDay(for: record.timestamp)
-            buckets[day, default: []].append(record)
+            let ts = record.timestamp
+            if let start = currentDayStart, let end = currentDayEnd, ts >= start && ts < end {
+                orderedSections[currentIndex].records.append(record)
+                continue
+            }
+            let day = calendar.startOfDay(for: ts)
+            let nextDay = calendar.date(byAdding: .day, value: 1, to: day) ?? day.addingTimeInterval(86_400)
+            currentDayStart = day
+            currentDayEnd = nextDay
+            if let existingIndex = bucketIndexByDay[day] {
+                orderedSections[existingIndex].records.append(record)
+                currentIndex = existingIndex
+            } else {
+                if let previousDay = orderedSections.last?.day, day > previousDay {
+                    isDescending = false
+                }
+                let newIndex = orderedSections.count
+                bucketIndexByDay[day] = newIndex
+                orderedSections.append((day: day, records: [record]))
+                currentIndex = newIndex
+            }
         }
-        return buckets
-            .map { (day: $0.key, records: $0.value) }
-            .sorted { $0.day > $1.day }
+        return isDescending ? orderedSections : orderedSections.sorted { $0.day > $1.day }
     }
 }

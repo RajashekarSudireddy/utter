@@ -3,12 +3,19 @@ import SwiftUI
 
 struct CleanupSettingsView: View {
     @Bindable var settings: CleanupSettings
+    var isWindowOpen: () -> Bool = { true }
+
     @State private var models: [CleanupChatModel] = []
+    @State private var modelsByID: [String: CleanupChatModel] = [:]
+    @State private var otherModels: [(id: String, label: String)] = []
     @State private var loading = false
     @State private var message = ""
     @State private var availability: String?
     @State private var runningApps: [NSRunningApplication] = []
+    @State private var appNamesByBundleID: [String: String] = [:]
     @State private var selectedApp = ""
+
+    private static let recommendedIDSet: Set<String> = Set(CleanupChatModel.recommendedIDs)
 
     var body: some View {
         Section("AI cleanup") {
@@ -16,24 +23,25 @@ struct CleanupSettingsView: View {
                 ForEach(CleanupSelection.allCases) { Text($0.title).tag($0) }
             }
             if settings.engine == .openRouter {
+                let currentSelected = selectedModel
                 Picker("Cleanup model", selection: $settings.model) {
                     Section("Recommended for dictation") {
                         ForEach(CleanupChatModel.recommendedIDs, id: \.self) { id in
-                            Text(models.first(where: { $0.id == id })?.name ?? id).tag(id)
+                            Text(modelsByID[id]?.name ?? id).tag(id)
                         }
                     }
-                    if !CleanupChatModel.recommendedIDs.contains(settings.model), !models.contains(where: { $0.id == settings.model }) {
-                        Text(selectedModel.pickerLabel).tag(settings.model)
+                    if !Self.recommendedIDSet.contains(settings.model), modelsByID[settings.model] == nil {
+                        Text(currentSelected.pickerLabel).tag(settings.model)
                     }
                     Section("All models") {
-                        ForEach(models.filter { !CleanupChatModel.recommendedIDs.contains($0.id) }) {
-                            Text($0.pickerLabel).tag($0.id)
+                        ForEach(otherModels, id: \.id) { entry in
+                            Text(entry.label).tag(entry.id)
                         }
                     }
                 }
                 TextField("Model ID", text: $settings.model)
                     .help("Choose a model above or enter any OpenRouter chat model ID.")
-                if selectedModel.isSlowForDictation {
+                if currentSelected.isSlowForDictation {
                     Text("Slow, not recommended for dictation. Choose a recommended model for faster cleanup.")
                         .font(.caption).foregroundStyle(.orange)
                 }
@@ -45,13 +53,12 @@ struct CleanupSettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             if settings.engine == .onDevice {
-                Text((availability ?? AppleFoundationModelsCleanupEngine.unavailableReason(locale: settings.preferredLocale))
-                     ?? "Available · Cleanup runs on this Mac. Choose the transcription engine above.")
+                Text(availability ?? "Available · Cleanup runs on this Mac. Choose the transcription engine above.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Text(settings.engine == .off
-                 ? "Skips AI cleanup; personal dictionary replacements still apply. Choose an engine to enable cleanup and app tones."
-                 : "Removes fillers, fixes punctuation, and applies app tone. Personal dictionary replacements still apply if cleanup is skipped or fails.")
+                 ? "Skips AI cleanup for English; non-English speech still translates to English when an engine is available, and personal dictionary replacements apply."
+                 : "Translates non-English speech to English, removes fillers, fixes punctuation, and applies app tone. Personal dictionary replacements still apply if cleanup is skipped or fails.")
                 .font(.caption).foregroundStyle(.secondary)
             if !message.isEmpty {
                 Text(message).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
@@ -63,7 +70,7 @@ struct CleanupSettingsView: View {
             ForEach(settings.toneOverrides.keys.sorted(), id: \.self) { bundleID in
                 HStack {
                     VStack(alignment: .leading) {
-                        if let name = runningApps.first(where: { $0.bundleIdentifier == bundleID })?.localizedName {
+                        if let name = appNamesByBundleID[bundleID] {
                             Text(name)
                             Text(bundleID).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                         } else {
@@ -100,10 +107,10 @@ struct CleanupSettingsView: View {
             }
         }
         .onAppear {
-            availability = AppleFoundationModelsCleanupEngine.unavailableReason(locale: settings.preferredLocale)
             refreshApps()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            guard isWindowOpen() else { return }
             availability = AppleFoundationModelsCleanupEngine.unavailableReason(locale: settings.preferredLocale)
             refreshApps()
         }
@@ -119,17 +126,23 @@ struct CleanupSettingsView: View {
 
     private var selectedModel: CleanupChatModel {
         let trimmed = settings.model.trimmingCharacters(in: .whitespacesAndNewlines)
-        return models.first(where: { $0.id == trimmed })
+        return modelsByID[trimmed]
             ?? CleanupChatModel(id: trimmed, name: trimmed, architecture: nil)
     }
 
     private func refreshApps() {
         var seen: Set<String> = []
+        var names: [String: String] = [:]
         runningApps = NSWorkspace.shared.runningApplications.filter {
             guard $0.activationPolicy == .regular, let id = $0.bundleIdentifier else { return false }
-            return seen.insert(id).inserted
+            let inserted = seen.insert(id).inserted
+            if inserted, let name = $0.localizedName {
+                names[id] = name
+            }
+            return inserted
         }.sorted { ($0.localizedName ?? "") < ($1.localizedName ?? "") }
-        if !runningApps.contains(where: { $0.bundleIdentifier == selectedApp }) { selectedApp = "" }
+        appNamesByBundleID = names
+        if !selectedApp.isEmpty, !seen.contains(selectedApp) { selectedApp = "" }
     }
     static func isCancellation(_ error: any Error) -> Bool {
         error is CancellationError || (error as? URLError)?.code == .cancelled
@@ -137,8 +150,23 @@ struct CleanupSettingsView: View {
     private func loadModels() async {
         loading = true
         defer { loading = false }
-        do { models = try await OpenRouterCleanupEngine.models(); message = "" }
-        catch {
+        do {
+            let loaded = try await OpenRouterCleanupEngine.models()
+            models = loaded
+            var lookup: [String: CleanupChatModel] = [:]
+            lookup.reserveCapacity(loaded.count)
+            var others: [(id: String, label: String)] = []
+            others.reserveCapacity(loaded.count)
+            for model in loaded {
+                lookup[model.id] = model
+                if !Self.recommendedIDSet.contains(model.id) {
+                    others.append((id: model.id, label: model.pickerLabel))
+                }
+            }
+            modelsByID = lookup
+            otherModels = others
+            message = ""
+        } catch {
             guard !Self.isCancellation(error), !Task.isCancelled else { return }
             message = "Could not refresh cleanup models. Enter a model ID or try again."
         }

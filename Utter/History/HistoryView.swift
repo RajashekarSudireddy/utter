@@ -6,11 +6,12 @@ struct HistoryView: View {
     @State private var selectedID: UUID?
     @State private var confirmingClear = false
     @State private var message = ""
+    @State private var filteredRecords: [DictationRecord] = []
+    @State private var sections: [(day: Date, records: [DictationRecord])] = []
+    @State private var recordsByID: [UUID: DictationRecord] = [:]
 
     var body: some View {
-        let filteredRecords = DictationRecord.matching(store.records, query: search)
-        let sections = DictationRecord.groupedByDay(filteredRecords)
-        let selectedRecord = selectedID.flatMap { id in filteredRecords.first { $0.id == id } }
+        let selectedRecord = selectedID.flatMap { recordsByID[$0] }
 
         NavigationSplitView {
             List(selection: $selectedID) {
@@ -61,12 +62,8 @@ struct HistoryView: View {
             }
         }
         .searchable(text: $search, prompt: "Search raw and cleaned text")
-        .onChange(of: search) {
-            if let selectedID,
-               !DictationRecord.matching(store.records, query: search).contains(where: { $0.id == selectedID }) {
-                self.selectedID = nil
-            }
-        }
+        .onChange(of: search) { recomputeDerivedState() }
+        .onChange(of: store.recordsVersion) { recomputeDerivedState() }
         .toolbar {
             Button("Copy", systemImage: "doc.on.doc") {
                 guard let selectedRecord else { return }
@@ -108,7 +105,21 @@ struct HistoryView: View {
                     message = error.localizedDescription
                 }
             }
+            recomputeDerivedState()
             NSApp.activate()
+        }
+    }
+
+    private func recomputeDerivedState() {
+        let matched = DictationRecord.matching(store.records, query: search)
+        filteredRecords = matched
+        sections = DictationRecord.groupedByDay(matched)
+        var lookup: [UUID: DictationRecord] = [:]
+        lookup.reserveCapacity(matched.count)
+        for record in matched { lookup[record.id] = record }
+        recordsByID = lookup
+        if let selectedID, lookup[selectedID] == nil {
+            self.selectedID = nil
         }
     }
 

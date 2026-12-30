@@ -46,7 +46,7 @@ See [scripts/README.md](scripts/README.md) for the unsigned DMG release workflow
 
 ## Project layout and style
 
-Read [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for module boundaries, engine protocols, pipeline lifetime, persistence, and privacy behavior.
+Read [AGENTS.md](AGENTS.md) for agent working rules and validation commands, and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for module boundaries, engine protocols, pipeline lifetime, persistence, and privacy behavior.
 
 Match the surrounding Swift style: four-space indentation, existing naming, small types, and explicit actor isolation where needed. Keep audio, hotkey, transcription, cleanup, insertion, and persistence responsibilities in their existing modules. Prefer injected dependencies and the existing protocols over new global state. Tests belong in `UtterTests/` and use **Swift Testing** (`@Test`, `#expect`); use mocks, synthetic audio, in-memory stores, and private pasteboards rather than real microphone/global input/cloud calls.
 

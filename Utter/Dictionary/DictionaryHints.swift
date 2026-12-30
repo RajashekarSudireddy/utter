@@ -8,12 +8,17 @@ enum DictionaryHints {
 
     static func bounded(_ terms: [String]) -> [String] {
         var result: [String] = []
+        result.reserveCapacity(min(terms.count, maxCount))
         var seen: Set<String> = []
+        seen.reserveCapacity(min(terms.count, maxCount))
         var length = 0
         for rawTerm in terms {
             let term = truncate(rawTerm)
-            guard !term.isEmpty,
-                  seen.insert(term.precomposedStringWithCanonicalMapping.lowercased()).inserted else { continue }
+            guard !term.isEmpty else { continue }
+            let key = term.utf8.contains(where: { $0 >= 0x80 })
+                ? term.precomposedStringWithCanonicalMapping.lowercased()
+                : term.lowercased()
+            guard seen.insert(key).inserted else { continue }
             let cost = term.count + (result.isEmpty ? 0 : 2)
             guard length + cost <= maxTotalLength else { continue }
             result.append(term)
@@ -25,8 +30,7 @@ enum DictionaryHints {
 
     private static func truncate(_ raw: String) -> String {
         let collapsed = raw
-            .components(separatedBy: .whitespacesAndNewlines)
-            .filter { !$0.isEmpty }
+            .split(whereSeparator: \.isWhitespace)
             .joined(separator: " ")
         guard collapsed.count > maxTermLength else { return collapsed }
         let prefix = collapsed.prefix(maxTermLength)

@@ -17,18 +17,22 @@ extension PersonalDataStore {
         guard lstat(directory.path, &dirStat) == 0, (dirStat.st_mode & S_IFMT) == S_IFDIR else {
             throw UtterError.message("Refusing to use a symbolic link for personal data.")
         }
-        guard Darwin.chmod(directory.path, 0o700) == 0 else {
-            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EACCES)
+        if (dirStat.st_mode & 0o777) != 0o700 {
+            guard Darwin.chmod(directory.path, 0o700) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EACCES)
+            }
         }
-        var resourceValues = URLResourceValues()
-        resourceValues.isExcludedFromBackup = true
-        var excludedDirectory = directory
-        try excludedDirectory.setResourceValues(resourceValues)
+        if (try? directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup) != true {
+            var resourceValues = URLResourceValues()
+            resourceValues.isExcludedFromBackup = true
+            var excludedDirectory = directory
+            try excludedDirectory.setResourceValues(resourceValues)
+        }
         hardenStoreFiles(at: storeURL)
         return ModelConfiguration(url: storeURL)
     }
 
-    static func hardenStoreFiles(at storeURL: URL) {
+    nonisolated static func hardenStoreFiles(at storeURL: URL) {
         guard storeURL.isFileURL, storeURL.path != "/dev/null" else { return }
         var resourceValues = URLResourceValues()
         resourceValues.isExcludedFromBackup = true
@@ -38,17 +42,25 @@ extension PersonalDataStore {
         if directory.lastPathComponent == "com.rajashekar.utter",
            lstat(directory.path, &dirStat) == 0,
            (dirStat.st_mode & S_IFMT) == S_IFDIR {
-            _ = Darwin.chmod(directory.path, 0o700)
-            var excludedDirectory = directory
-            try? excludedDirectory.setResourceValues(resourceValues)
+            if (dirStat.st_mode & 0o777) != 0o700 {
+                _ = Darwin.chmod(directory.path, 0o700)
+            }
+            if (try? directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup) != true {
+                var excludedDirectory = directory
+                try? excludedDirectory.setResourceValues(resourceValues)
+            }
         }
 
         for path in [storeURL.path, storeURL.path + "-wal", storeURL.path + "-shm"] {
             var fileStat = stat()
             guard lstat(path, &fileStat) == 0, (fileStat.st_mode & S_IFMT) == S_IFREG else { continue }
-            _ = Darwin.chmod(path, 0o600)
+            if (fileStat.st_mode & 0o777) != 0o600 {
+                _ = Darwin.chmod(path, 0o600)
+            }
             var fileURL = URL(fileURLWithPath: path)
-            try? fileURL.setResourceValues(resourceValues)
+            if (try? fileURL.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup) != true {
+                try? fileURL.setResourceValues(resourceValues)
+            }
         }
     }
 }

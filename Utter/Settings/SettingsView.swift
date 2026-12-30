@@ -42,10 +42,14 @@ struct SettingsView: View {
     @State private var modelCatalogMessage = ""
     @State private var launchAtLoginMessage = ""
     @State private var models: [STTModel] = []
+    @State private var modelsByID: [String: STTModel] = [:]
+    @State private var otherModels: [(id: String, label: String)] = []
     @State private var loading = false
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
     @State private var launchAtLoginGuard = LaunchAtLoginGuard()
     @FocusState private var tryItFocused: Bool
+
+    private static let recommendedSTTSet: Set<String> = Set(OpenRouterSTTModelCatalog.recommendedIDs)
 
     init(model: AppModel, catalog: any STTModelCatalog = OpenRouterSTTModelCatalog()) {
         self.model = model
@@ -196,34 +200,39 @@ struct SettingsView: View {
                     Picker("Language", selection: $settings.sttLanguage) {
                         Text("Auto").tag("")
                         ForEach(Self.languages, id: \.code) { Text($0.name).tag($0.code) }
-                        if !settings.sttLanguage.isEmpty, !Self.languages.contains(where: { $0.code == settings.sttLanguage }) {
+                        if !settings.sttLanguage.isEmpty, !Self.languageCodes.contains(settings.sttLanguage) {
                             Text(settings.sttLanguage).tag(settings.sttLanguage)
                         }
                     }.disabled(model.speechAssets.downloading)
                     if settings.sttEngine == .onDevice {
-                        SpeechAssetsView(assets: model.speechAssets, language: settings.sttLanguage)
+                        SpeechAssetsView(
+                            assets: model.speechAssets,
+                            language: settings.sttLanguage,
+                            isWindowOpen: { model.isSettingsOpen }
+                        )
                         Toggle("Fall back to OpenRouter if on-device speech is unavailable", isOn: $settings.cloudFallbackEnabled)
                         Text("Uploads audio to OpenRouter using your saved API key only when Apple speech is unavailable or fails. Silence stays on this Mac.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     if shouldLoadCloudModels {
+                        let currentSelected = selectedModel
                         Picker("Transcription model", selection: $settings.sttModel) {
                             Section("Recommended for dictation") {
                                 ForEach(OpenRouterSTTModelCatalog.recommendedIDs, id: \.self) { id in
-                                    Text(models.first(where: { $0.id == id })?.name ?? id).tag(id)
+                                    Text(modelsByID[id]?.name ?? id).tag(id)
                                 }
                             }
-                            if !OpenRouterSTTModelCatalog.recommendedIDs.contains(settings.sttModel), !models.contains(where: { $0.id == settings.sttModel }) {
-                                Text(modelLabel(selectedModel)).tag(settings.sttModel)
+                            if !Self.recommendedSTTSet.contains(settings.sttModel), modelsByID[settings.sttModel] == nil {
+                                Text(modelLabel(currentSelected)).tag(settings.sttModel)
                             }
                             Section("All models") {
-                                ForEach(models.filter { !OpenRouterSTTModelCatalog.recommendedIDs.contains($0.id) }) {
-                                    Text(modelLabel($0)).tag($0.id)
+                                ForEach(otherModels, id: \.id) { entry in
+                                    Text(entry.label).tag(entry.id)
                                 }
                             }
                         }
                         .help("Used by OpenRouter cloud transcription and Apple speech fallback.")
-                        if catalog.isSlow(selectedModel) {
+                        if catalog.isSlow(currentSelected) {
                             Text("Slow, not recommended for dictation. Choose a recommended model for faster cloud transcription.")
                                 .font(.caption).foregroundStyle(.orange)
                         }
@@ -241,7 +250,7 @@ struct SettingsView: View {
                     }
                 }
 
-                CleanupSettingsView(settings: settings.cleanup)
+                CleanupSettingsView(settings: settings.cleanup, isWindowOpen: { model.isSettingsOpen })
 
                 Section("OpenRouter") {
                     OpenRouterKeyView(store: model.apiKeyStore, draft: $model.openRouterKeyDraft)
@@ -377,7 +386,20 @@ struct SettingsView: View {
         loading = true
         defer { loading = false }
         do {
-            models = try await catalog.models()
+            let loaded = try await catalog.models()
+            models = loaded
+            var lookup: [String: STTModel] = [:]
+            lookup.reserveCapacity(loaded.count)
+            var others: [(id: String, label: String)] = []
+            others.reserveCapacity(loaded.count)
+            for model in loaded {
+                lookup[model.id] = model
+                if !Self.recommendedSTTSet.contains(model.id) {
+                    others.append((id: model.id, label: modelLabel(model)))
+                }
+            }
+            modelsByID = lookup
+            otherModels = others
             modelCatalogMessage = ""
         } catch {
             guard !Self.isCancellation(error), !Task.isCancelled else { return }
@@ -387,7 +409,7 @@ struct SettingsView: View {
 
     private var selectedModel: STTModel {
         let trimmed = settings.sttModel.trimmingCharacters(in: .whitespacesAndNewlines)
-        return models.first(where: { $0.id == trimmed }) ?? STTModel(id: trimmed, name: trimmed)
+        return modelsByID[trimmed] ?? STTModel(id: trimmed, name: trimmed)
     }
 
     private func modelLabel(_ model: STTModel) -> String {
@@ -399,4 +421,6 @@ struct SettingsView: View {
         .compactMap { code in
             Locale.current.localizedString(forLanguageCode: code.identifier).map { (code.identifier, $0.capitalized) }
         }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+
+    private static let languageCodes: Set<String> = Set(languages.map(\.code))
 }

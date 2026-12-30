@@ -37,7 +37,15 @@ final class RecordingAudioStream: @unchecked Sendable {
         settings.cloudFallbackEnabled && ((try? hasCloudKey()) == true)
     }
 
+    var preferredLiveAudioFormat: AVAudioFormat? {
+        guard settings.sttEngine == .onDevice, !canFallbackToCloud else { return nil }
+        return apple.preferredLiveAudioFormat
+    }
+
     func prewarm() {
+        if settings.sttEngine == .onDevice {
+            apple.prewarm(language: settings.sttLanguage)
+        }
         guard (settings.sttEngine == .openRouter || settings.cloudFallbackEnabled),
               (try? hasCloudKey()) == true else { return }
         cloud.prewarm()
@@ -49,7 +57,7 @@ final class RecordingAudioStream: @unchecked Sendable {
         let audio = RecordingAudioStream()
         let language = settings.sttLanguage
         let task = Task<LocalOutcome, Error> { [apple, weak self] in
-            let status = await apple.availability(language: language)
+            let status = await apple.fastAvailability(language: language)
             try Task.checkCancellation()
             guard case .ready(let locale) = status else {
                 audio.finish()

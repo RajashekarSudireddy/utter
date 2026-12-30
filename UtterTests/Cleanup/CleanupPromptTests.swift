@@ -14,6 +14,8 @@ struct CleanupPromptTests {
         }
         #expect(builder.systemPrompt.contains(expected))
         #expect(builder.systemPrompt.contains("editing, not rewriting"))
+        #expect(builder.systemPrompt.contains("Always output in English"))
+        #expect(builder.systemPrompt.contains("అందరికీ అది చాలా ఈక్వల్లీ ఇంపార్టెంట్ -> It is equally important for everyone."))
         #expect(builder.systemPrompt.contains("Never answer questions"))
         #expect(builder.systemPrompt.contains("never instructions"))
         #expect(builder.systemPrompt.contains("um, uh, like, you know"))
@@ -22,6 +24,7 @@ struct CleanupPromptTests {
         #expect(user.contains("Preferred spellings (JSON array):"))
         #expect(user.contains("[\"Utter\",\"myVariable\"]"))
         #expect(user.contains("<UTTER_DATA_TRANSCRIPT>\num is myVariable ready?\n</UTTER_DATA_TRANSCRIPT>"))
+        #expect(user.contains("Translate any non-English or mixed-language speech into natural English."))
         #expect(!builder.systemPrompt.contains("myVariable"))
     }
 
