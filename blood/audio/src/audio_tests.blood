@@ -1,0 +1,369 @@
+namespace utter_audio
+
+priv fn frame_count(wav: Vec<u8>) -> u64 {
+    (wav.len() - 44) / 2
+}
+
+priv fn repeated_f32(value: f32, count: u64) -> Vec<f32> {
+    Vec.filled(count, move value)
+}
+
+test "pause requires 350ms, drops silence tail, and pads short speech tail" {
+    let chunker = CloudAudioChunker.new()
+    assert chunker.append(repeated_f32(0.2, 32000)).is_empty()
+    assert chunker.append(repeated_f32(0.0, 5599)).is_empty()
+    let chunks = chunker.append([0.0f32])
+    assert chunks.len() == 1
+    assert frame_count(chunks[0]) == 37600
+    assert chunker.finish().is_none()
+
+    // Pure silence tail after chunk boundary must be dropped, never uploaded.
+    assert chunker.append(repeated_f32(0.0, 800)).is_empty()
+    assert chunker.finish().is_none()
+
+    // Short speech tail (< 0.15s) must be padded to 0.15s (2,400 samples).
+    assert chunker.append(repeated_f32(0.2, 17)).is_empty()
+    let tail = chunker.finish()
+    assert tail is .Some(_)
+    if tail is .Some(wav) {
+        assert frame_count(wav) == MINIMUM_UPLOAD_SAMPLES
+    }
+    assert chunker.finish().is_none()
+}
+
+test "early pause waits for minimum two seconds and speech resets quiet window" {
+    let chunker = CloudAudioChunker.new()
+    assert chunker.append(repeated_f32(0.2, 8000)).is_empty()
+    assert chunker.append(repeated_f32(0.0, 23840)).is_empty()
+    let first = chunker.append(repeated_f32(0.0, 160))
+    assert first.len() == 1
+    assert frame_count(first[0]) == 32000
+
+    assert chunker.append(repeated_f32(0.2, 32000)).is_empty()
+    assert chunker.append(repeated_f32(0.0, 5440)).is_empty()
+    assert chunker.append(repeated_f32(0.2, 160)).is_empty()
+    assert chunker.append(repeated_f32(0.0, 5440)).is_empty()
+    let second = chunker.append(repeated_f32(0.0, 160))
+    assert second.len() == 1
+}
+
+test "moderate room noise still closes pauses and drops trailing room noise" {
+    let chunker = CloudAudioChunker.new()
+    // Speech at -15 dBFS followed by 350ms pause in -30.5 dBFS (0.03) moderate room noise.
+    assert chunker.append(repeated_f32(0.18, 32000)).is_empty()
+    let chunks = chunker.append(repeated_f32(0.03, 5600))
+    assert chunks.len() == 1
+    assert frame_count(chunks[0]) == 37600
+
+    // Trailing room noise before hotkey release is dropped instead of uploaded.
+    assert chunker.append(repeated_f32(0.03, 4800)).is_empty()
+    assert chunker.finish().is_none()
+}
+
+test "continuous audio splits at 15 seconds and handles tail by speech presence" {
+    let levels: [f32; 3] = [0.0, 0.001, 0.2]
+    for i in 0..3 {
+        let level = levels[i]
+        let chunker = CloudAudioChunker.new()
+        let chunks = chunker.append(repeated_f32(level, 240123))
+        assert chunks.len() == 1
+        assert frame_count(chunks[0]) == 240000
+        let tail = chunker.finish()
+        if level >= 0.1 {
+            assert tail is .Some(_)
+            if tail is .Some(wav) {
+                assert frame_count(wav) == MINIMUM_UPLOAD_SAMPLES
+            }
+        } else {
+            assert tail.is_none()
+        }
+    }
+}
+
+test "encoded chunks are valid 16-bit mono 16k WAV with zero padding" {
+    let chunker = CloudAudioChunker.new()
+    let early = chunker.append(repeated_f32(0.25, 1000))
+    assert early.is_empty()
+    let tail = chunker.finish()
+    let .Some(wav) = tail else {
+        assert false
+        return
+    }
+
+    let expected_pcm_bytes: u32 = (MINIMUM_UPLOAD_SAMPLES * 2).to_u32()
+    assert wav.len() == 44 + MINIMUM_UPLOAD_SAMPLES * 2
+    assert std.bytes.eq(wav.view_range(0, 4), b"RIFF")
+    assert std.bytes.load_u32_le(wav, 4) == 36u32 + expected_pcm_bytes
+    assert std.bytes.eq(wav.view_range(8, 16), b"WAVEfmt ")
+    assert std.bytes.load_u32_le(wav, 16) == 16u32
+    assert std.bytes.load_u16_le(wav, 20) == 1u16
+    assert std.bytes.load_u16_le(wav, 22) == 1u16
+    assert std.bytes.load_u32_le(wav, 24) == SAMPLE_RATE
+    assert std.bytes.load_u32_le(wav, 28) == SAMPLE_RATE * 2
+    assert std.bytes.load_u16_le(wav, 32) == 2u16
+    assert std.bytes.load_u16_le(wav, 34) == 16u16
+    assert std.bytes.eq(wav.view_range(36, 40), b"data")
+    assert std.bytes.load_u32_le(wav, 40) == expected_pcm_bytes
+
+    // Sample 999 is 0.25 * 32767 = 8191.75 -> rounded to 8192 (~0.2500).
+    let s999 = std.bytes.load_i16_le(wav, 44 + 999 * 2)
+    let normalized = s999.to_f32() / 32767.0
+    assert std.f32.abs(normalized - 0.25) < 0.0001
+    assert s999 == 8192i16
+
+    // Sample 1000..2399 are zero-padded.
+    assert std.bytes.load_i16_le(wav, 44 + 1000 * 2) == 0i16
+    assert std.bytes.load_i16_le(wav, 44 + 2399 * 2) == 0i16
+}
+
+test "CloudAudioChunker handles non-finite samples, irregular chunks, and 30s speech" {
+    let chunker = CloudAudioChunker.new()
+    let mixed: [f32; 6] = [std.f32.NAN, std.f32.INFINITY, std.f32.NEG_INFINITY, 0.2, 0.2, 0.2]
+    assert chunker.append(mixed).is_empty()
+    let tail = chunker.finish()
+    let .Some(wav) = tail else {
+        assert false
+        return
+    }
+    assert frame_count(wav) == MINIMUM_UPLOAD_SAMPLES
+    assert std.bytes.load_i16_le(wav, 44) == 0i16
+    assert std.bytes.load_i16_le(wav, 46) == 0i16
+    assert std.bytes.load_i16_le(wav, 48) == 0i16
+    assert std.bytes.load_i16_le(wav, 50) == 6553i16
+
+    // 30s continuous speech splits into two 15s chunks.
+    let long_chunker = CloudAudioChunker.new()
+    let long_chunks = long_chunker.append(repeated_f32(0.15, 480000))
+    assert long_chunks.len() == 2
+    assert frame_count(long_chunks[0]) == 240000
+    assert frame_count(long_chunks[1]) == 240000
+    assert long_chunker.finish().is_none()
+
+    // Chunking output is identical regardless of input buffer fragmentation.
+    let full_input: Vec<f32> = Vec.with_capacity(38000)
+    for _ in 0..32000 { full_input.push(0.2) }
+    for _ in 0..5600 { full_input.push(0.0) }
+    for _ in 0..400 { full_input.push(0.2) }
+
+    let bulk_chunker = CloudAudioChunker.new()
+    let bulk_chunks = bulk_chunker.append(full_input)
+    let bulk_tail = bulk_chunker.finish()
+
+    let frag_chunker = CloudAudioChunker.new()
+    let frag_chunks: Vec<Vec<u8>> = []
+    let pos: u64 = 0
+    while pos < full_input.len() {
+        let end = std.num.min(full_input.len(), pos + 73)
+        let emitted = frag_chunker.append(full_input.view_of()[pos..end])
+        for c in move emitted {
+            frag_chunks.push(move c)
+        }
+        pos = end
+    }
+    let frag_tail = frag_chunker.finish()
+
+    assert bulk_chunks.len() == 1
+    assert frag_chunks.len() == 1
+    assert std.bytes.eq(bulk_chunks[0], frag_chunks[0])
+    assert bulk_tail is .Some(_)
+    assert frag_tail is .Some(_)
+    if bulk_tail is .Some(bw) {
+        if frag_tail is .Some(fw) {
+            assert std.bytes.eq(bw, fw)
+        }
+    }
+}
+
+test "CloudAudioChunker adapts noise floor smoothly up and down" {
+    let chunker = CloudAudioChunker.new()
+    // 1 second of 0.01 ambient room noise raises noise_floor toward 0.01 (threshold -> ~0.018).
+    assert chunker.append(repeated_f32(0.01, 16000)).is_empty()
+    // 0.014 noise stays below adapted pause_threshold, so no speech is falsely triggered.
+    assert chunker.append(repeated_f32(0.014, 1600)).is_empty()
+    assert chunker.finish().is_none()
+
+    // Quiet silence decays noise_floor back down so soft 0.015 speech triggers again.
+    assert chunker.append(repeated_f32(0.0, 16000)).is_empty()
+    assert chunker.finish().is_none()
+    assert chunker.append(repeated_f32(0.015, 320)).is_empty()
+    let tail = chunker.finish()
+    assert tail is .Some(_)
+    if tail is .Some(wav) {
+        assert frame_count(wav) == MINIMUM_UPLOAD_SAMPLES
+    }
+}
+
+test "CloudAudioChunker is Portable and Storable in std.hot.try_box_new_shared" {
+    let boxed = std.hot.try_box_new_shared(move CloudAudioChunker.new())
+    let .Ok(raw) = boxed else {
+        assert false
+        return
+    }
+    let chunks_emitted = std.hot.with_box_mut<CloudAudioChunker, u64>(raw) { mut c =>
+        let a = c.append(repeated_f32(0.2, 32000))
+        let b = c.append(repeated_f32(0.0, 5600))
+        a.len() + b.len()
+    }
+    assert chunks_emitted == 1
+    let tail_none = std.hot.with_box_mut<CloudAudioChunker, bool>(raw) { mut c =>
+        c.finish().is_none()
+    }
+    assert tail_none
+    std.hot.box_drop<CloudAudioChunker>(raw)
+}
+
+test "float32_to_int16_clamped rounds half away from zero, clamps, and zeroes non-finite" {
+    let input: [f32; 12] = [
+        0.0,
+        -0.0,
+        0.5,
+        -0.5,
+        1.0,
+        -1.0,
+        2.0,
+        -2.5,
+        0.25,
+        std.f32.NAN,
+        std.f32.INFINITY,
+        std.f32.NEG_INFINITY,
+    ]
+    let out: [i16; 14] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 42, -99]
+    float32_to_int16_clamped(input, mut out)
+
+    assert out[0] == 0
+    assert out[1] == 0
+    assert out[2] == 16384
+    assert out[3] == -16384
+    assert out[4] == 32767
+    assert out[5] == -32767
+    assert out[6] == 32767
+    assert out[7] == -32767
+    assert out[8] == 8192
+    assert out[9] == 0
+    assert out[10] == 0
+    assert out[11] == 0
+    // Trailing elements beyond input.len() remain untouched.
+    assert out[12] == 42
+    assert out[13] == -99
+
+    // Empty input works without touching output.
+    let empty_in: [f32; 0] = []
+    let keep: [i16; 1] = [7]
+    float32_to_int16_clamped(empty_in, mut keep)
+    assert keep[0] == 7
+
+    // Also works with Vec<i16> mutable slice view.
+    let vec_out: Vec<i16> = Vec.filled(4, 0i16)
+    let small_in: [f32; 4] = [0.0, 0.5, -1.0, 2.0]
+    float32_to_int16_clamped(small_in, mut vec_out.view_of_mut())
+    assert vec_out[0] == 0
+    assert vec_out[1] == 16384
+    assert vec_out[2] == -32767
+    assert vec_out[3] == 32767
+}
+
+test "compute_rms_f32 and compute_meter_level match AudioWriter behavior" {
+    let empty: [f32; 0] = []
+    assert compute_rms_f32(empty) == 0.0
+    assert compute_meter_level(empty) == 0.0
+
+    let silent: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    assert compute_rms_f32(silent) == 0.0
+    assert compute_meter_level(silent) == 0.0
+
+    let steady: [f32; 4] = [0.1, -0.1, 0.1, -0.1]
+    assert std.f32.abs(compute_rms_f32(steady) - 0.1) < 0.0001
+    assert std.f32.abs(compute_meter_level(steady) - 0.6) < 0.0001
+
+    // Loud signal saturates meter at 1.0 (0.5 * 6.0 = 3.0 -> 1.0).
+    let loud: [f32; 4] = [0.5, -0.5, 0.5, -0.5]
+    assert std.f32.abs(compute_rms_f32(loud) - 0.5) < 0.0001
+    assert compute_meter_level(loud) == 1.0
+
+    // Non-finite samples do not produce NaN or Inf.
+    let all_bad: [f32; 3] = [std.f32.NAN, std.f32.INFINITY, std.f32.NEG_INFINITY]
+    assert compute_rms_f32(all_bad) == 0.0
+    assert compute_meter_level(all_bad) == 0.0
+
+    let partial_bad: [f32; 2] = [1.0, std.f32.NAN]
+    let partial_rms = compute_rms_f32(partial_bad)
+    assert std.f32.is_finite(partial_rms)
+    assert std.f32.abs(partial_rms - 0.70710677) < 0.0001
+    assert compute_meter_level(partial_bad) == 1.0
+}
+
+test "encode_pcm16_wav encodes header and signed little-endian samples accurately" {
+    let empty: [i16; 0] = []
+    let empty_wav = encode_pcm16_wav(empty, SAMPLE_RATE)
+    assert empty_wav.len() == 44
+    assert std.bytes.eq(empty_wav.view_range(0, 4), b"RIFF")
+    assert std.bytes.load_u32_le(empty_wav, 4) == 36u32
+    assert std.bytes.load_u32_le(empty_wav, 24) == 16000u32
+    assert std.bytes.load_u32_le(empty_wav, 28) == 32000u32
+    assert std.bytes.load_u32_le(empty_wav, 40) == 0u32
+
+    let samples: [i16; 5] = [0, 1, -1, 32767, -32768]
+    let wav = encode_pcm16_wav(samples, 48000u32)
+    assert wav.len() == 54
+    assert std.bytes.load_u32_le(wav, 4) == 46u32
+    assert std.bytes.load_u32_le(wav, 24) == 48000u32
+    assert std.bytes.load_u32_le(wav, 28) == 96000u32
+    assert std.bytes.load_u32_le(wav, 40) == 10u32
+    assert std.bytes.load_i16_le(wav, 44) == 0i16
+    assert std.bytes.load_i16_le(wav, 46) == 1i16
+    assert std.bytes.load_i16_le(wav, 48) == -1i16
+    assert std.bytes.load_i16_le(wav, 50) == 32767i16
+    assert std.bytes.load_i16_le(wav, 52) == -32768i16
+}
+
+test "ordered join deduplicates boundary words and avoids spaces between CJK" {
+    assert join_chunk_transcripts([
+        " Hello brave world. ",
+        "BRAVE world again\n today",
+        "",
+        "today is good",
+    ]) == "Hello brave world. again today is good"
+    assert join_chunk_transcripts(["one two", "three four"]) == "one two three four"
+    assert join_chunk_transcripts(["", " \n"]) == ""
+    assert join_chunk_transcripts(["try try again", "again"]) == "try try again"
+    assert join_chunk_transcripts(["你好世界", "今天天气很好"]) == "你好世界今天天气很好"
+    assert join_chunk_transcripts(["今日はいい天気ですね。", "明日も晴れるかな。"]) == "今日はいい天気ですね。明日も晴れるかな。"
+    assert join_chunk_transcripts(["สวัสดี", "ครับ"]) == "สวัสดีครับ"
+    assert join_chunk_transcripts(["안녕하세요", "반갑습니다"]) == "안녕하세요 반갑습니다"
+}
+
+test "join_chunk_transcripts handles 8-word cap, empty keys, Unicode whitespace, punctuation, and mixed scripts" {
+    let empty: [str; 0] = []
+    assert join_chunk_transcripts(empty) == ""
+
+    // 8-word boundary overlap matches completely.
+    assert join_chunk_transcripts([
+        "zero one two three four five six seven eight",
+        "one two three four five six seven eight nine",
+    ]) == "zero one two three four five six seven eight nine"
+
+    // 9-word overlap is capped at 8, so the longest suffix <= 8 does not match all 9.
+    assert join_chunk_transcripts([
+        "a b c d e f g h i",
+        "a b c d e f g h i j",
+    ]) == "a b c d e f g h i a b c d e f g h i j"
+
+    // Punctuation/symbol-only tokens normalize to empty keys and must never overlap-match.
+    assert join_chunk_transcripts(["hello ...", "... world"]) == "hello ... ... world"
+    assert join_chunk_transcripts(["cost $", "$ 10"]) == "cost $ $ 10"
+
+    // Unicode punctuation, symbols, and case folding trim accurately at edges.
+    assert join_chunk_transcripts(["“CAFÉ!”", "«café»—next"]) == "“CAFÉ!” «café»—next"
+    assert join_chunk_transcripts(["“CAFÉ!”", "«café» next"]) == "“CAFÉ!” next"
+    assert join_chunk_transcripts(["€100…", "$100 ok"]) == "€100… ok"
+
+    // Unicode whitespace (NBSP U+00A0 and ideographic space U+3000) splits words.
+    assert join_chunk_transcripts(["hello\u{00A0}world", "world\u{3000}again"]) == "hello world again"
+
+    // Mixed Latin + CJK/Thai keeps space; fullwidth/Katakana/Bopomofo/CJK Ext B omit space.
+    assert join_chunk_transcripts(["Hello", "世界"]) == "Hello 世界"
+    assert join_chunk_transcripts(["世界", "Hello"]) == "世界 Hello"
+    assert join_chunk_transcripts(["カタカナ", "ひらがな"]) == "カタカナひらがな"
+    assert join_chunk_transcripts(["ㄅㄆ", "ㄇㄈ"]) == "ㄅㄆㄇㄈ"
+    assert join_chunk_transcripts(["\u{20000}", "\u{20001}"]) == "\u{20000}\u{20001}"
+}
